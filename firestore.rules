@@ -1,0 +1,228 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSchoolId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 50
+        && id.matches('^[a-z0-9][a-z0-9_\\-]{0,49}$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 120
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isVerifiedUser() && authEmail() in ['miniempus00@gmail.com', 'miniempus@gmail.com'];
+    }
+
+    function myAllowedDoc() {
+      return get(/databases/$(database)/documents/allowed_users/$(authEmail()));
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin()
+        || (
+          isVerifiedUser()
+          && isValidEmailId(authEmail())
+          && exists(/databases/$(database)/documents/allowed_users/$(authEmail()))
+          && myAllowedDoc().data.role == 'superadmin'
+          && myAllowedDoc().data.active == true
+        );
+    }
+
+    function isSchoolAdmin() {
+      return isVerifiedUser()
+        && isValidEmailId(authEmail())
+        && exists(/databases/$(database)/documents/allowed_users/$(authEmail()))
+        && myAllowedDoc().data.role == 'admin_sekolah'
+        && myAllowedDoc().data.active == true
+        && myAllowedDoc().data.keys().hasAll(['schoolId'])
+        && isValidSchoolId(myAllowedDoc().data.schoolId);
+    }
+
+    function mySchoolId() {
+      return myAllowedDoc().data.schoolId;
+    }
+
+    function isAuthorizedUser() {
+      return isBootstrapSuperAdmin()
+        || (
+          isVerifiedUser()
+          && isValidEmailId(authEmail())
+          && exists(/databases/$(database)/documents/allowed_users/$(authEmail()))
+          && myAllowedDoc().data.active == true
+        );
+    }
+
+    // --- Validation Blueprints (safe for both create and update) ---
+    function isValidAllowedUser(data) {
+      return data.keys().hasAll(['email', 'nama', 'role', 'active', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly(['email', 'nama', 'role', 'schoolId', 'schoolName', 'active', 'createdAt', 'updatedAt', 'createdBy'])
+        && isValidEmailId(data.email)
+        && data.nama is string
+        && data.nama.size() >= 1
+        && data.nama.size() <= 120
+        && data.role in ['superadmin', 'admin_sekolah', 'kepsek', 'guru']
+        && (!('schoolId' in data) || data.schoolId == '' || isValidSchoolId(data.schoolId))
+        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 120))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128;
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().hasAll(['engineMode', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['engineMode', 'updatedAt', 'updatedBy'])
+        && data.engineMode in [
+          'auto',
+          'gemini_fast',
+          'gemini_hydrogen',
+          'gemini_lite',
+          'gemini_25',
+          'groq_priority'
+        ]
+        && data.updatedAt is timestamp
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128;
+    }
+
+    // --- Allowed Users (SuperAdmin manages all; Admin Sekolah manages 'kepsek' & 'guru' in their own schoolId) ---
+    match /allowed_users/{emailId} {
+      allow get: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && (
+          authEmail() == emailId
+          || isSuperAdmin()
+          || (
+            isSchoolAdmin()
+            && resource.data.schoolId == mySchoolId()
+          )
+        );
+
+      allow list: if isSuperAdmin()
+        || (
+          isSchoolAdmin()
+          && resource.data.schoolId == mySchoolId()
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidAllowedUser(incoming())
+        && incoming().email == emailId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isSchoolAdmin()
+            && incoming().role in ['guru', 'kepsek']
+            && incoming().keys().hasAll(['schoolId'])
+            && incoming().schoolId == mySchoolId()
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidAllowedUser(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'role', 'schoolId', 'schoolName', 'active', 'updatedAt'])
+        && (!(emailId in ['miniempus00@gmail.com', 'miniempus@gmail.com']) || (incoming().role == 'superadmin' && incoming().active == true))
+        && (
+          isSuperAdmin()
+          || (
+            isSchoolAdmin()
+            && existing().role in ['guru', 'kepsek']
+            && incoming().role in ['guru', 'kepsek']
+            && existing().schoolId == mySchoolId()
+            && incoming().schoolId == mySchoolId()
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && !(emailId in ['miniempus00@gmail.com', 'miniempus@gmail.com'])
+        && (
+          isSuperAdmin()
+          || (
+            isSchoolAdmin()
+            && existing().role in ['guru', 'kepsek']
+            && existing().schoolId == mySchoolId()
+          )
+        );
+    }
+
+    // --- Global App Settings (AI Relay Priority) ---
+    match /app_settings/{settingId} {
+      allow get: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == 'ai'
+        && isAuthorizedUser();
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == 'ai'
+        && isValidAppSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == 'ai'
+        && isValidAppSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['engineMode', 'updatedAt', 'updatedBy'])
+        && isSuperAdmin();
+
+      allow delete: if false;
+    }
+  }
+}
