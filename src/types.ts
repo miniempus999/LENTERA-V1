@@ -183,6 +183,7 @@ export interface GeneratorParams {
   mapel: string;
   elemen: string;
   materi: string;
+  subTema?: string;
   waktu: string;
   pertemuan: string;
   model: string;
@@ -227,6 +228,7 @@ export interface DraftRecord {
     mapelLain: string;
     elemen: string;
     materi: string;
+    subTema?: string;
     waktu: string;
     pertemuan: string;
     model: string;
@@ -489,7 +491,7 @@ export type MateriLabId =
 
 export type MateriSceneLayout = "process" | "cycle" | "timeline" | "compare";
 
-export type MateriAvatarStyle = "bu_guru" | "pak_guru";
+export type MateriAvatarStyle = "bu_guru" | "pak_guru" | "guru_pjok";
 
 export type MateriSlideKind =
   | "cover"
