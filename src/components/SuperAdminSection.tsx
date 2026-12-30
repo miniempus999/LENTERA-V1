@@ -3,14 +3,17 @@ import {
   Building2,
   Copy,
   ExternalLink,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Mail,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   UserX,
@@ -48,6 +51,13 @@ import {
   upsertSchool,
 } from "../utils/localAuth";
 import { copyTextSafe, safeHttpsUrl } from "../utils/sanitize";
+import { LenteraBrand } from "./LenteraBrand";
+import {
+  ALLOWED_BRAND_LOGO_MIMES,
+  DEFAULT_BRAND_LOGO_URL,
+  MAX_BRAND_LOGO_BYTES,
+  useBrandLogo,
+} from "../utils/brandLogo";
 
 interface SuperAdminSectionProps {
   currentEmail: string;
@@ -91,9 +101,21 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
   const isSuper = currentRole === "superadmin";
   const ownSchoolId = currentSchoolId.trim().toLowerCase();
 
-  const [activeTab, setActiveTab] = useState<"schools" | "email" | "username">(
+  const {
+    logoUrl,
+    hasCustomLogo,
+    updatedAt: logoUpdatedAt,
+    updatedBy: logoUpdatedBy,
+    uploadLogo,
+    resetLogo,
+  } = useBrandLogo();
+  const [activeTab, setActiveTab] = useState<"schools" | "email" | "username" | "logo">(
     isSuper ? (authProvider === "google" ? "email" : "username") : authProvider === "google" ? "email" : "username"
   );
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [resettingLogo, setResettingLogo] = useState(false);
+  const [confirmResetLogo, setConfirmResetLogo] = useState(false);
+  const logoInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Schools registry state (AI keys stay strictly in server Secrets / env)
   const [schools, setSchools] = useState<SchoolRecord[]>([]);
@@ -663,6 +685,20 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
           <KeyRound className="w-4 h-4 shrink-0" />
           Username &amp; Password
         </button>
+        {isSuper && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("logo")}
+            className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap ${
+              activeTab === "logo"
+                ? "bg-lime-brand text-obsidian"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <ImageIcon className="w-4 h-4 shrink-0" />
+            Logo Aplikasi
+          </button>
+        )}
       </div>
 
       {/* TAB 0: SCHOOLS REGISTRY (SuperAdmin only) */}
@@ -1600,6 +1636,207 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
             </div>
           </section>
         </>
+      )}
+
+      {/* TAB 3: GLOBAL BRAND LOGO (SuperAdmin only) */}
+      {isSuper && activeTab === "logo" && (
+        <section className="bg-panel border border-line rounded-2xl p-5 sm:p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2.5 mb-1">
+                <ImageIcon className="w-5 h-5 text-lime-brand shrink-0" />
+                <h2 className="font-display font-bold text-base sm:text-lg text-white">
+                  Logo Aplikasi LENTERA GURU
+                </h2>
+              </div>
+              <p className="text-xs sm:text-sm text-muted leading-relaxed max-w-2xl">
+                Unggah logo baru (PNG, JPG, atau WebP, maks. 2 MB) untuk mengganti logo di halaman
+                login, sidebar, header seluler, portal ujian siswa, dan ikon tab browser secara
+                langsung.
+              </p>
+            </div>
+            <span
+              className={`self-start shrink-0 px-3 py-1 rounded-full text-[11px] font-bold border ${
+                hasCustomLogo
+                  ? "bg-lime-brand/12 text-lime-brand border-lime-brand/35"
+                  : "bg-amber-brand/12 text-amber-brand border-amber-brand/35"
+              }`}
+            >
+              {hasCustomLogo ? "Logo Kustom Aktif" : "Logo Bawaan Aktif"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Square Preview */}
+            <div className="lg:col-span-5 space-y-3">
+              <div className="aspect-square w-full max-w-[300px] mx-auto lg:mx-0 rounded-2xl border border-amber-400/45 bg-[#21090c] overflow-hidden shadow-[0_0_28px_rgba(251,191,36,0.16)] grid place-items-center">
+                <img
+                  src={logoUrl}
+                  alt="Pratinjau logo LENTERA GURU"
+                  className="w-full h-full object-cover block"
+                />
+              </div>
+              {hasCustomLogo && (logoUpdatedAt || logoUpdatedBy) && (
+                <div className="text-[11px] text-muted space-y-0.5">
+                  {logoUpdatedBy && (
+                    <div>
+                      Diunggah oleh: <span className="text-ink font-medium">{logoUpdatedBy}</span>
+                    </div>
+                  )}
+                  {logoUpdatedAt && (
+                    <div>
+                      Terakhir diubah:{" "}
+                      <span className="text-ink font-medium">
+                        {new Date(logoUpdatedAt).toLocaleString("id-ID")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Live Size Previews + Actions */}
+            <div className="lg:col-span-7 space-y-5">
+              <div className="bg-panel-alt border border-line rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Pratinjau Tampilan di Aplikasi
+                </div>
+                <div className="space-y-4">
+                  <div className="pb-3 border-b border-line/70">
+                    <div className="text-[11px] text-muted mb-2">Halaman Login</div>
+                    <LenteraBrand size="lg" subtitle="Perangkat · Soal · Materi · Game · Refleksi" />
+                  </div>
+                  <div className="pb-3 border-b border-line/70">
+                    <div className="text-[11px] text-muted mb-2">Sidebar Desktop</div>
+                    <LenteraBrand size="md" subtitle="Portal Guru SD" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted mb-2">Header Seluler</div>
+                    <LenteraBrand size="sm" subtitle="Portal Guru SD" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    if (!ALLOWED_BRAND_LOGO_MIMES.has(file.type)) {
+                      onNotify("Format tidak didukung. Gunakan file PNG, JPG, atau WebP.", "error");
+                      return;
+                    }
+                    if (file.size <= 0 || file.size > MAX_BRAND_LOGO_BYTES) {
+                      onNotify("Ukuran file logo maksimal 2 MB.", "error");
+                      return;
+                    }
+                    setUploadingLogo(true);
+                    try {
+                      const token = await getAuthToken();
+                      if (!token) throw new Error("Sesi login berakhir. Silakan masuk ulang.");
+                      const msg = await uploadLogo(token, file);
+                      setConfirmResetLogo(false);
+                      onNotify(msg, "success");
+                    } catch (err) {
+                      onNotify(
+                        err instanceof Error ? err.message : "Gagal mengunggah logo baru.",
+                        "error"
+                      );
+                    } finally {
+                      setUploadingLogo(false);
+                    }
+                  }}
+                />
+
+                <button
+                  type="button"
+                  disabled={uploadingLogo || resettingLogo}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="h-11 px-5 rounded-xl bg-lime-brand hover:bg-lime-300 text-obsidian text-sm font-bold inline-flex items-center gap-2 transition disabled:opacity-60 cursor-pointer"
+                >
+                  {uploadingLogo ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Upload className="w-4 h-4" />
+                  )}
+                  {uploadingLogo ? "Mengunggah..." : "Upload Logo Baru"}
+                </button>
+
+                {hasCustomLogo && !confirmResetLogo && (
+                  <button
+                    type="button"
+                    disabled={uploadingLogo || resettingLogo}
+                    onClick={() => setConfirmResetLogo(true)}
+                    className="h-11 px-4 rounded-xl bg-panel-alt border border-line hover:border-amber-brand hover:text-amber-brand text-ink text-sm font-semibold inline-flex items-center gap-2 transition disabled:opacity-60 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Kembalikan Logo Bawaan
+                  </button>
+                )}
+
+                {hasCustomLogo && confirmResetLogo && (
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={resettingLogo}
+                      onClick={async () => {
+                        setResettingLogo(true);
+                        try {
+                          const token = await getAuthToken();
+                          if (!token) throw new Error("Sesi login berakhir. Silakan masuk ulang.");
+                          const msg = await resetLogo(token);
+                          setConfirmResetLogo(false);
+                          onNotify(msg, "success");
+                        } catch (err) {
+                          onNotify(
+                            err instanceof Error ? err.message : "Gagal mengembalikan logo bawaan.",
+                            "error"
+                          );
+                        } finally {
+                          setResettingLogo(false);
+                        }
+                      }}
+                      className="h-11 px-4 rounded-xl bg-danger hover:bg-rose-600 text-white text-sm font-bold inline-flex items-center gap-2 transition disabled:opacity-60 cursor-pointer"
+                    >
+                      {resettingLogo ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-4 h-4" />
+                      )}
+                      Ya, Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetLogo(false)}
+                      className="h-11 px-4 rounded-xl bg-panel-alt border border-line text-muted hover:text-ink text-sm font-semibold transition cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-sky-500/8 border border-sky-500/25 p-3.5 text-xs text-muted leading-relaxed space-y-1">
+                <div className="font-semibold text-sky-brand">Tips &amp; Catatan</div>
+                <p>
+                  Rekomendasi gambar berbentuk <strong>persegi (1:1)</strong>, misalnya 512×512
+                  atau 1024×1024 piksel agar tidak terpotong.
+                </p>
+                <p>
+                  Logo bawaan saat ini adalah <span className="text-ink">logo ukir LENTERA</span>{" "}
+                  (tersimpan di <code className="text-ink">{DEFAULT_BRAND_LOGO_URL}</code>). Logo
+                  kustom yang diunggah tersimpan di server saat ini dan bisa diubah atau direset
+                  kapan saja.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );

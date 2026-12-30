@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FileText,
   HardDrive,
+  KeyRound,
   Layers,
   LogOut,
   Menu,
@@ -40,6 +41,7 @@ import {
   faseOf,
   sdFaseOf,
 } from "./constants";
+import { ApiKeyTutorialModal } from "./components/ApiKeyTutorialModal";
 import { DashboardSection } from "./components/DashboardSection";
 import { DocumentPaper } from "./components/DocumentPaper";
 import { DraftsSection } from "./components/DraftsSection";
@@ -322,6 +324,7 @@ export default function App() {
   const [pjokNilaiTab, setPjokNilaiTab] = useState<PjokNilaiTab>("rubrik");
   const [pjokSoalResultOpen, setPjokSoalResultOpen] = useState(false);
   const [pjokIntroSeen, setPjokIntroSeen] = useState<boolean>(false);
+  const [apiKeyTutorialOpen, setApiKeyTutorialOpen] = useState<boolean>(false);
   const prevSectionRef = useRef<AppSection>(section);
 
   const handlePjokIntroDone = useCallback(() => {
@@ -2419,15 +2422,26 @@ export default function App() {
                 </div>
               </div>
               {(googleUser.role === "superadmin" || googleUser.role === "admin_sekolah") && (
-                <button
-                  type="button"
-                  onClick={() => goSection("admin")}
-                  title={googleUser.role === "superadmin" ? "SuperAdmin" : "Admin Sekolah"}
-                  aria-label={googleUser.role === "superadmin" ? "SuperAdmin" : "Admin Sekolah"}
-                  className="w-9 h-9 rounded-xl bg-panel-alt border border-amber-500/35 hover:border-amber-500/60 text-amber-300 hover:bg-amber-500/10 grid place-items-center transition shrink-0"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => goSection("admin")}
+                    title={googleUser.role === "superadmin" ? "SuperAdmin" : "Admin Sekolah"}
+                    aria-label={googleUser.role === "superadmin" ? "SuperAdmin" : "Admin Sekolah"}
+                    className="w-9 h-9 rounded-xl bg-panel-alt border border-amber-500/35 hover:border-amber-500/60 text-amber-300 hover:bg-amber-500/10 grid place-items-center transition shrink-0"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setApiKeyTutorialOpen(true)}
+                    title="Tutorial Pasang API Key (Admin & SuperAdmin)"
+                    aria-label="Tutorial Pasang API Key"
+                    className="w-9 h-9 rounded-xl bg-panel-alt border border-emerald-500/35 hover:border-emerald-400/70 text-emerald-300 hover:bg-emerald-500/10 grid place-items-center transition shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -4026,6 +4040,17 @@ export default function App() {
 
       {isPjokSection(section) && !pjokIntroSeen && (
         <PjokIntroOverlay onDone={handlePjokIntroDone} />
+      )}
+
+      {(googleUser?.role === "superadmin" || googleUser?.role === "admin_sekolah") && (
+        <ApiKeyTutorialModal
+          open={apiKeyTutorialOpen}
+          onClose={() => setApiKeyTutorialOpen(false)}
+          role={googleUser.role}
+          schoolId={googleUser.schoolId}
+          schoolName={googleUser.schoolName}
+          onNotify={notify}
+        />
       )}
 
       <ToastStack toasts={toasts} />

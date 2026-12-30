@@ -105,6 +105,16 @@ const CBT_SETTINGS_FILE = path.join(DATA_DIR, "cbt_settings.json");
 const CBT_PACKETS_FILE = path.join(DATA_DIR, "cbt_packets.json");
 const CBT_LIVE_FILE = path.join(DATA_DIR, "cbt_live.json");
 const CUSTOM_MODELS_FILE = path.join(DATA_DIR, "custom_models.json");
+const BRAND_SETTINGS_FILE = path.join(DATA_DIR, "brand_settings.json");
+const DEFAULT_BRAND_LOGO_URL = "/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png";
+const MAX_BRAND_LOGO_BYTES = 2 * 1024 * 1024;
+const BRAND_LOGO_EXTENSIONS = ["png", "jpg", "webp"] as const;
+type BrandLogoExt = (typeof BRAND_LOGO_EXTENSIONS)[number];
+const BRAND_LOGO_MIME_BY_EXT: Record<BrandLogoExt, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  webp: "image/webp",
+};
 const MODELS_DIR = path.resolve(__dirname, "public", "models");
 const MAX_GLB_BYTES = 35 * 1024 * 1024;
 const ALLOWED_MODEL_MAPELS = new Set([
@@ -1680,9 +1690,57 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     ["Energi, Listrik & Magnet", 4],
   ]);
 
-  // Large/remote IPAS models hosted in the user's public GitHub repo via CORS raw URL
+  // Large/remote 3D models hosted in the user's public GitHub repo via CORS raw URL
   const GITHUB_LARGE_MODELS: Array<{ fileName: string; sizeBytes: number }> = [
+    { fileName: "Gerhana_Matahari_Total.glb", sizeBytes: 503036 },
+    { fileName: "Sisterm pernafasan manusia.glb", sizeBytes: 6716748 },
     { fileName: "anatomi_ikan_serta_fungsinya.glb", sizeBytes: 16354696 },
+    { fileName: "anatomi_mata_eye_anatomy.glb", sizeBytes: 2299080 },
+    { fileName: "anatomi_telinga_ear_anatomy.glb", sizeBytes: 3442076 },
+    { fileName: "anatomy_of_a_flower.glb", sizeBytes: 1727468 },
+    { fileName: "angklung.glb", sizeBytes: 3585408 },
+    { fileName: "anklung_java.glb", sizeBytes: 87004 },
+    { fileName: "bangun_ruang_balok.glb", sizeBytes: 439340 },
+    { fileName: "beating-heart (1).glb", sizeBytes: 5505596 },
+    { fileName: "bounce pass basket lapangan.glb", sizeBytes: 1454116 },
+    { fileName: "brain_project.glb", sizeBytes: 3178164 },
+    { fileName: "chest pass basket lapangan.glb", sizeBytes: 1452516 },
+    { fileName: "dribel basket lapangan.glb", sizeBytes: 1236552 },
+    { fileName: "electric_circuit.glb", sizeBytes: 3014408 },
+    { fileName: "erupsi_gunung_berapi.glb", sizeBytes: 5021760 },
+    { fileName: "fase_bulan.glb", sizeBytes: 1166844 },
+    { fileName: "gamelan_jawa.glb", sizeBytes: 14875512 },
+    { fileName: "gerhana_bulan.glb", sizeBytes: 6277744 },
+    { fileName: "gerhana_bulan_total_by_agung_surya.glb", sizeBytes: 2136996 },
+    { fileName: "gigi_manusia_zick.glb", sizeBytes: 2374220 },
+    { fileName: "holy_kaaba_-_mecca_-_low_poly.glb", sizeBytes: 2917816 },
+    { fileName: "layers_of_the_earth.glb", sizeBytes: 4422084 },
+    { fileName: "life_cycle_of_a_butterfly.glb", sizeBytes: 4238340 },
+    { fileName: "life_cycle_of_a_frog.glb", sizeBytes: 5401004 },
+    { fileName: "limas_alas_segiempat.glb", sizeBytes: 550440 },
+    { fileName: "low-poly_3d_abacussempoa.glb", sizeBytes: 152588 },
+    { fileName: "magnets_attracting_field.glb", sizeBytes: 1040288 },
+    { fileName: "matematika.glb", sizeBytes: 70224 },
+    { fileName: "monumen_nasional__monas.glb", sizeBytes: 354680 },
+    { fileName: "mosque.glb", sizeBytes: 6873940 },
+    { fileName: "muslim_prayer_islam_salah.glb", sizeBytes: 9292348 },
+    { fileName: "organ_tubuh-sistem_pencernaan.glb", sizeBytes: 1926036 },
+    { fileName: "overhead pass basket lapangan.glb", sizeBytes: 1455376 },
+    { fileName: "paru-paru.glb", sizeBytes: 2629800 },
+    { fileName: "pizza.glb", sizeBytes: 14268584 },
+    { fileName: "retro_soroban_-_japanese_abacus.glb", sizeBytes: 352960 },
+    { fileName: "rumah_gadang_sumatra_barat_indonesia.glb", sizeBytes: 845360 },
+    { fileName: "sasando.glb", sizeBytes: 3403320 },
+    { fileName: "scales.glb", sizeBytes: 1289112 },
+    { fileName: "shooting basket lapangan.glb", sizeBytes: 1639212 },
+    { fileName: "skeleton.glb", sizeBytes: 8121632 },
+    { fileName: "struktur_lapisan_bumi.glb", sizeBytes: 3161528 },
+    { fileName: "tata_surya.glb", sizeBytes: 6788632 },
+    { fileName: "turbin_angin.glb", sizeBytes: 181320 },
+    { fileName: "water_cycle.glb", sizeBytes: 13555376 },
+    { fileName: "watermill.glb", sizeBytes: 13461424 },
+    { fileName: "wind_turbine.glb", sizeBytes: 5377028 },
+    { fileName: "ww1_vintage_compass.glb", sizeBytes: 4639296 },
   ];
   const activeGhFileSet = new Set(GITHUB_LARGE_MODELS.map((g) => g.fileName));
 
@@ -2395,6 +2453,221 @@ app.delete("/api/admin/schools/:schoolId", requireSuperAdmin, (req, res) => {
   }
   saveSchools(next);
   res.json({ ok: true, message: `Sekolah "${schoolId}" berhasil dihapus.` });
+});
+
+interface BrandLogoSettings {
+  ext: BrandLogoExt;
+  mime: string;
+  updatedAt: string;
+  updatedAtMs: number;
+  updatedBy: string;
+}
+
+function resolveBrandLogoFile(ext: BrandLogoExt): string {
+  const filePath = path.resolve(DATA_DIR, `brand_logo.${ext}`);
+  if (!filePath.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Path logo tidak valid.");
+  }
+  return filePath;
+}
+
+function detectBrandImageType(buf: Buffer): { ext: BrandLogoExt; mime: string } | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: "png", mime: "image/png" };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: "jpg", mime: "image/jpeg" };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { ext: "webp", mime: "image/webp" };
+  }
+  return null;
+}
+
+function loadBrandLogoSettings(): BrandLogoSettings | null {
+  try {
+    if (!fs.existsSync(BRAND_SETTINGS_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(BRAND_SETTINGS_FILE, "utf-8"));
+    const rawExt = typeof raw?.ext === "string" ? raw.ext : "";
+    const ext = BRAND_LOGO_EXTENSIONS.find((candidate) => candidate === rawExt);
+    if (!ext) return null;
+    const filePath = resolveBrandLogoFile(ext);
+    if (!fs.existsSync(filePath)) return null;
+    return {
+      ext,
+      mime: BRAND_LOGO_MIME_BY_EXT[ext],
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+      updatedAtMs:
+        typeof raw.updatedAtMs === "number" && Number.isFinite(raw.updatedAtMs)
+          ? Math.floor(raw.updatedAtMs)
+          : Date.now(),
+      updatedBy: typeof raw.updatedBy === "string" ? raw.updatedBy : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function removeBrandLogoFiles(keepExt?: BrandLogoExt): void {
+  for (const ext of BRAND_LOGO_EXTENSIONS) {
+    if (ext === keepExt) continue;
+    const filePath = resolveBrandLogoFile(ext);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  }
+}
+
+// Public: Fetch active application logo metadata
+app.get("/api/brand/logo", (_req, res) => {
+  const settings = loadBrandLogoSettings();
+  if (!settings) {
+    res.json({
+      ok: true,
+      hasCustomLogo: false,
+      logoUrl: DEFAULT_BRAND_LOGO_URL,
+      updatedAt: "",
+      updatedBy: "",
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    hasCustomLogo: true,
+    logoUrl: `/api/brand/logo/image?v=${settings.updatedAtMs}`,
+    updatedAt: settings.updatedAt,
+    updatedBy: settings.updatedBy,
+  });
+});
+
+// Public: Serve active custom logo image bytes (falls back to bundled logo)
+app.get("/api/brand/logo/image", (_req, res) => {
+  const settings = loadBrandLogoSettings();
+  if (!settings) {
+    res.redirect(302, DEFAULT_BRAND_LOGO_URL);
+    return;
+  }
+  const filePath = resolveBrandLogoFile(settings.ext);
+  res.setHeader("Content-Type", settings.mime);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.sendFile(filePath);
+});
+
+// SuperAdmin: Upload or replace the global application logo (PNG/JPG/WebP, max 2 MB)
+app.post("/api/admin/brand/logo", requireSuperAdmin, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const rawDataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl.trim() : "";
+  const match = rawDataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    res.status(400).json({
+      ok: false,
+      error: "Format file tidak valid. Gunakan gambar PNG, JPG, atau WebP.",
+    });
+    return;
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+  } catch {
+    res.status(400).json({ ok: false, error: "Data gambar tidak dapat dibaca." });
+    return;
+  }
+
+  if (buffer.length === 0 || buffer.length > MAX_BRAND_LOGO_BYTES) {
+    res.status(400).json({
+      ok: false,
+      error: "Ukuran file logo maksimal 2 MB.",
+    });
+    return;
+  }
+
+  const detected = detectBrandImageType(buffer);
+  if (!detected) {
+    res.status(400).json({
+      ok: false,
+      error: "Isi file bukan gambar PNG, JPG, atau WebP yang valid.",
+    });
+    return;
+  }
+
+  try {
+    ensureDataDir();
+    const targetPath = resolveBrandLogoFile(detected.ext);
+    const tmpImgPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpImgPath, buffer, { mode: 0o600 });
+    fs.renameSync(tmpImgPath, targetPath);
+    removeBrandLogoFiles(detected.ext);
+
+    const nowMs = Date.now();
+    const settings: BrandLogoSettings = {
+      ext: detected.ext,
+      mime: detected.mime,
+      updatedAt: new Date(nowMs).toISOString(),
+      updatedAtMs: nowMs,
+      updatedBy: authUser.email || authUser.username || authUser.uid,
+    };
+    const tmpMetaPath = `${BRAND_SETTINGS_FILE}.tmp`;
+    fs.writeFileSync(tmpMetaPath, JSON.stringify(settings, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmpMetaPath, BRAND_SETTINGS_FILE);
+
+    res.json({
+      ok: true,
+      hasCustomLogo: true,
+      logoUrl: `/api/brand/logo/image?v=${settings.updatedAtMs}`,
+      updatedAt: settings.updatedAt,
+      updatedBy: settings.updatedBy,
+      message: "Logo aplikasi berhasil diperbarui.",
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal menyimpan file logo di server.",
+    });
+  }
+});
+
+// SuperAdmin: Reset the application logo back to the built-in default crest
+app.delete("/api/admin/brand/logo", requireSuperAdmin, (_req, res) => {
+  try {
+    removeBrandLogoFiles();
+    if (fs.existsSync(BRAND_SETTINGS_FILE)) {
+      fs.unlinkSync(BRAND_SETTINGS_FILE);
+    }
+    res.json({
+      ok: true,
+      hasCustomLogo: false,
+      logoUrl: DEFAULT_BRAND_LOGO_URL,
+      updatedAt: "",
+      updatedBy: "",
+      message: "Logo dikembalikan ke logo bawaan.",
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal mengembalikan logo bawaan.",
+    });
+  }
 });
 
 // SuperAdmin / Admin Sekolah: List local username/password accounts
