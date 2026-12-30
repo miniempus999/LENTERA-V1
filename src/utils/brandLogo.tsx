@@ -1,22 +1,34 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 
 export const DEFAULT_BRAND_LOGO_URL = "/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png";
+export const DEFAULT_LOADING_VIDEO_URL = "/assets/aistudio/loading-kucing_dabe81b8.mp4";
 export const MAX_BRAND_LOGO_BYTES = 2 * 1024 * 1024;
+export const MAX_LOADING_VIDEO_BYTES = 5 * 1024 * 1024;
+
 export const ALLOWED_BRAND_LOGO_MIMES = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
 ]);
 
+export const ALLOWED_LOADING_VIDEO_MIMES = new Set(["video/mp4"]);
+
 export interface BrandLogoState {
   logoUrl: string;
   hasCustomLogo: boolean;
   updatedAt: string;
   updatedBy: string;
+  loadingVideoUrl: string;
+  hasCustomLoadingVideo: boolean;
+  loadingVideoUpdatedAt: string;
+  loadingVideoUpdatedBy: string;
   loading: boolean;
   refreshLogo: () => Promise<void>;
+  refreshLoadingVideo: () => Promise<void>;
   uploadLogo: (authToken: string, file: File) => Promise<string>;
   resetLogo: (authToken: string) => Promise<string>;
+  uploadLoadingVideo: (authToken: string, file: File) => Promise<string>;
+  resetLoadingVideo: (authToken: string) => Promise<string>;
 }
 
 /**
@@ -30,6 +42,19 @@ export function safeBrandLogoUrl(raw: unknown): string {
     return trimmed;
   }
   return DEFAULT_BRAND_LOGO_URL;
+}
+
+/**
+ * Only permit the bundled MP4 asset or our dedicated loading video streaming route.
+ */
+export function safeLoadingVideoUrl(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_LOADING_VIDEO_URL;
+  const trimmed = raw.trim();
+  if (trimmed === DEFAULT_LOADING_VIDEO_URL) return DEFAULT_LOADING_VIDEO_URL;
+  if (/^\/api\/brand\/loading-video\/file(\?v=\d{1,16})?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_LOADING_VIDEO_URL;
 }
 
 function syncFaviconLinks(href: string): void {
@@ -58,9 +83,9 @@ function readFileAsDataUrl(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("Gagal membaca file gambar."));
+      else reject(new Error("Gagal membaca file media."));
     };
-    reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+    reader.onerror = () => reject(new Error("Gagal membaca file media."));
     reader.readAsDataURL(file);
   });
 }
@@ -70,10 +95,17 @@ const BrandLogoContext = createContext<BrandLogoState>({
   hasCustomLogo: false,
   updatedAt: "",
   updatedBy: "",
+  loadingVideoUrl: DEFAULT_LOADING_VIDEO_URL,
+  hasCustomLoadingVideo: false,
+  loadingVideoUpdatedAt: "",
+  loadingVideoUpdatedBy: "",
   loading: false,
   refreshLogo: async () => {},
+  refreshLoadingVideo: async () => {},
   uploadLogo: async () => "Logo berhasil diperbarui.",
   resetLogo: async () => "Logo dikembalikan ke bawaan.",
+  uploadLoadingVideo: async () => "Video loading berhasil diperbarui.",
+  resetLoadingVideo: async () => "Video loading dikembalikan ke bawaan.",
 });
 
 export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -81,9 +113,15 @@ export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [hasCustomLogo, setHasCustomLogo] = useState(false);
   const [updatedAt, setUpdatedAt] = useState("");
   const [updatedBy, setUpdatedBy] = useState("");
+
+  const [loadingVideoUrl, setLoadingVideoUrl] = useState<string>(DEFAULT_LOADING_VIDEO_URL);
+  const [hasCustomLoadingVideo, setHasCustomLoadingVideo] = useState(false);
+  const [loadingVideoUpdatedAt, setLoadingVideoUpdatedAt] = useState("");
+  const [loadingVideoUpdatedBy, setLoadingVideoUpdatedBy] = useState("");
+
   const [loading, setLoading] = useState(true);
 
-  const applyMeta = useCallback(
+  const applyLogoMeta = useCallback(
     (meta: { logoUrl?: unknown; hasCustomLogo?: unknown; updatedAt?: unknown; updatedBy?: unknown }) => {
       const nextUrl = safeBrandLogoUrl(meta.logoUrl);
       const custom = Boolean(meta.hasCustomLogo) && nextUrl !== DEFAULT_BRAND_LOGO_URL;
@@ -96,25 +134,50 @@ export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     []
   );
 
+  const applyVideoMeta = useCallback(
+    (meta: { videoUrl?: unknown; hasCustomVideo?: unknown; updatedAt?: unknown; updatedBy?: unknown }) => {
+      const nextUrl = safeLoadingVideoUrl(meta.videoUrl);
+      const custom = Boolean(meta.hasCustomVideo) && nextUrl !== DEFAULT_LOADING_VIDEO_URL;
+      setLoadingVideoUrl(nextUrl);
+      setHasCustomLoadingVideo(custom);
+      setLoadingVideoUpdatedAt(typeof meta.updatedAt === "string" ? meta.updatedAt : "");
+      setLoadingVideoUpdatedBy(typeof meta.updatedBy === "string" ? meta.updatedBy : "");
+    },
+    []
+  );
+
   const refreshLogo = useCallback(async () => {
     try {
       const res = await fetch("/api/brand/logo", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       if (data?.ok) {
-        applyMeta(data);
+        applyLogoMeta(data);
       }
     } catch {
       // Keep default logo quietly if server metadata cannot be fetched
     } finally {
       setLoading(false);
     }
-  }, [applyMeta]);
+  }, [applyLogoMeta]);
+
+  const refreshLoadingVideo = useCallback(async () => {
+    try {
+      const res = await fetch("/api/brand/loading-video", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok) {
+        applyVideoMeta(data);
+      }
+    } catch {
+      // Keep default video quietly if server metadata cannot be fetched
+    }
+  }, [applyVideoMeta]);
 
   useEffect(() => {
     syncFaviconLinks(DEFAULT_BRAND_LOGO_URL);
-    void refreshLogo();
-  }, [refreshLogo]);
+    void Promise.all([refreshLogo(), refreshLoadingVideo()]);
+  }, [refreshLogo, refreshLoadingVideo]);
 
   const uploadLogo = useCallback(
     async (authToken: string, file: File): Promise<string> => {
@@ -137,10 +200,10 @@ export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!res.ok || !data?.ok) {
         throw new Error(data?.error || "Gagal mengunggah logo aplikasi.");
       }
-      applyMeta(data);
+      applyLogoMeta(data);
       return typeof data.message === "string" ? data.message : "Logo aplikasi berhasil diperbarui.";
     },
-    [applyMeta]
+    [applyLogoMeta]
   );
 
   const resetLogo = useCallback(
@@ -155,12 +218,61 @@ export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!res.ok || !data?.ok) {
         throw new Error(data?.error || "Gagal mengembalikan logo bawaan.");
       }
-      applyMeta(data);
+      applyLogoMeta(data);
       return typeof data.message === "string"
         ? data.message
         : "Logo dikembalikan ke logo bawaan.";
     },
-    [applyMeta]
+    [applyLogoMeta]
+  );
+
+  const uploadLoadingVideo = useCallback(
+    async (authToken: string, file: File): Promise<string> => {
+      if (!ALLOWED_LOADING_VIDEO_MIMES.has(file.type)) {
+        throw new Error("Format file tidak didukung. Gunakan video MP4.");
+      }
+      if (file.size <= 0 || file.size > MAX_LOADING_VIDEO_BYTES) {
+        throw new Error("Ukuran video MP4 maksimal 5 MB.");
+      }
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await fetch("/api/admin/brand/loading-video", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ dataUrl }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Gagal mengunggah video loading.");
+      }
+      applyVideoMeta(data);
+      return typeof data.message === "string"
+        ? data.message
+        : "Video loading berhasil diperbarui.";
+    },
+    [applyVideoMeta]
+  );
+
+  const resetLoadingVideo = useCallback(
+    async (authToken: string): Promise<string> => {
+      const res = await fetch("/api/admin/brand/loading-video", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Gagal mengembalikan video loading bawaan.");
+      }
+      applyVideoMeta(data);
+      return typeof data.message === "string"
+        ? data.message
+        : "Video loading dikembalikan ke bawaan.";
+    },
+    [applyVideoMeta]
   );
 
   return (
@@ -170,10 +282,17 @@ export const BrandLogoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         hasCustomLogo,
         updatedAt,
         updatedBy,
+        loadingVideoUrl,
+        hasCustomLoadingVideo,
+        loadingVideoUpdatedAt,
+        loadingVideoUpdatedBy,
         loading,
         refreshLogo,
+        refreshLoadingVideo,
         uploadLogo,
         resetLogo,
+        uploadLoadingVideo,
+        resetLoadingVideo,
       }}
     >
       {children}

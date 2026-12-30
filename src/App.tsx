@@ -130,6 +130,10 @@ import {
   restoreLocalSession,
 } from "./utils/localAuth";
 import {
+  isFirebaseLoginFallbackCode,
+  signInWithUsernameFirebase,
+} from "./utils/firebaseStaff";
+import {
   copyTextSafe,
   safeImageDataUrl,
   sanitizeDocHtml,
@@ -522,21 +526,24 @@ export default function App() {
       role: GoogleUserProfile["role"],
       resolvedName: string,
       schoolId?: string,
-      schoolName?: string
+      schoolName?: string,
+      resolvedProvider: "google" | "local" = "google",
+      resolvedUsername?: string
     ) => {
       const profile: GoogleUserProfile = {
         uid: user.uid,
-        email: (user.email || "").trim().toLowerCase(),
+        email: resolvedProvider === "local" ? "" : (user.email || "").trim().toLowerCase(),
+        username: resolvedUsername,
         displayName: resolvedName || user.displayName || "",
-        photoURL: user.photoURL || "",
+        photoURL: resolvedProvider === "local" ? "" : user.photoURL || "",
         role,
         schoolId: schoolId || "",
         schoolName: schoolName || "",
-        provider: "google",
+        provider: resolvedProvider,
       };
       setLocalToken("");
       setGoogleUser(profile);
-      setAccessToken(tokenValue);
+      setAccessToken(resolvedProvider === "local" ? "" : tokenValue);
       setAuthNotice("");
       setIdentity((prev) => {
         if (!prev.guru && profile.displayName) {
@@ -546,11 +553,13 @@ export default function App() {
         }
         return prev;
       });
-      void loadGlobalEngineMode().then((mode) => {
-        if (mode) {
-          setAiSettings((prev) => ({ ...prev, engineMode: mode }));
-        }
-      });
+      if (resolvedProvider === "google") {
+        void loadGlobalEngineMode().then((mode) => {
+          if (mode) {
+            setAiSettings((prev) => ({ ...prev, engineMode: mode }));
+          }
+        });
+      }
     },
     [persistIdentity]
   );
@@ -579,7 +588,9 @@ export default function App() {
           access.role,
           access.displayName,
           access.schoolId,
-          access.schoolName
+          access.schoolName,
+          access.provider || "google",
+          access.username
         );
         return true;
       } catch {
@@ -610,8 +621,8 @@ export default function App() {
   );
 
   const getAuthToken = useCallback(async (): Promise<string | null> => {
-    if (authProviderRef.current === "local") {
-      return localToken || null;
+    if (localToken && localToken.startsWith("pa_loc_")) {
+      return localToken;
     }
     return await getFirebaseIdToken();
   }, [localToken]);
@@ -784,9 +795,7 @@ export default function App() {
 
   // Load CBT settings on demand when entering Bank Soal workspace
   useEffect(() => {
-    const active = Boolean(
-      googleUser && (googleUser.provider === "local" ? localToken : true)
-    );
+    const active = Boolean(googleUser);
     const inSoal =
       section === "soal" ||
       section === "soal_hasil" ||
@@ -889,20 +898,34 @@ export default function App() {
     setSigningInLocal(true);
     setAuthNotice("");
     try {
-      const { token: sessToken, user } = await loginWithUsernamePassword(username, password);
+      let resolvedUser: GoogleUserProfile | null = null;
+      let resolvedToken = "";
+      try {
+        const fbRes = await signInWithUsernameFirebase(username, password);
+        resolvedUser = fbRes.user;
+        resolvedToken = "";
+      } catch (fbErr) {
+        if (!isFirebaseLoginFallbackCode(fbErr)) {
+          throw fbErr;
+        }
+        const legacyRes = await loginWithUsernamePassword(username, password);
+        resolvedUser = legacyRes.user;
+        resolvedToken = legacyRes.token;
+      }
+
       setAccessToken("");
-      setLocalToken(sessToken);
-      setGoogleUser(user);
+      setLocalToken(resolvedToken);
+      setGoogleUser(resolvedUser);
       setIdentity((prev) => {
-        if (!prev.guru && user.displayName) {
-          const updated = { ...prev, guru: user.displayName };
+        if (!prev.guru && resolvedUser.displayName) {
+          const updated = { ...prev, guru: resolvedUser.displayName };
           persistIdentity(updated, imagesRef.current, stampPosRef.current, true);
           return updated;
         }
         return prev;
       });
       setSection("dashboard");
-      notify(`Selamat datang, ${user.displayName}!`, "success");
+      notify(`Selamat datang, ${resolvedUser.displayName}!`, "success");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Gagal masuk dengan username.";
       setAuthNotice(message);
@@ -2153,9 +2176,7 @@ export default function App() {
     );
   }
 
-  const hasActiveSession = Boolean(
-    googleUser && (googleUser.provider === "local" ? localToken : true)
-  );
+  const hasActiveSession = Boolean(googleUser);
 
   if (!hasActiveSession || !googleUser) {
     return (
@@ -2478,6 +2499,17 @@ export default function App() {
             onNavigate={goSection}
           />
         </main>
+
+        {(googleUser.role === "superadmin" || googleUser.role === "admin_sekolah") && (
+          <ApiKeyTutorialModal
+            open={apiKeyTutorialOpen}
+            onClose={() => setApiKeyTutorialOpen(false)}
+            role={googleUser.role}
+            schoolId={googleUser.schoolId}
+            schoolName={googleUser.schoolName}
+            onNotify={notify}
+          />
+        )}
 
         <ToastStack toasts={toasts} />
       </div>

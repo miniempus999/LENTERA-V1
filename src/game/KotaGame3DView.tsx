@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, SkipForward, Volume2, VolumeX } from "lucide-react";
-
-const GAME_INTRO_VIDEO_URL = "/assets/aistudio/loading-kucing_dabe81b8.mp4";
+import { DEFAULT_LOADING_VIDEO_URL, useBrandLogo } from "../utils/brandLogo";
 
 export interface KotaGame3DViewProps {
   onBack?: () => void;
@@ -143,6 +142,8 @@ export const KotaGame3DView: React.FC<KotaGame3DViewProps> = ({
   onBack,
   getAuthToken,
 }) => {
+  const { loadingVideoUrl } = useBrandLogo();
+  const activeVideoUrl = loadingVideoUrl || DEFAULT_LOADING_VIDEO_URL;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hideCalledRef = useRef(false);
@@ -474,8 +475,9 @@ export const KotaGame3DView: React.FC<KotaGame3DViewProps> = ({
           {/* Centered crisp vertical video seamlessly blended on pure white canvas */}
           <div className="relative w-full h-full flex items-center justify-center bg-white">
             <video
+              key={activeVideoUrl}
               ref={videoRef}
-              src={GAME_INTRO_VIDEO_URL}
+              src={activeVideoUrl}
               playsInline
               preload="auto"
               muted={muted}

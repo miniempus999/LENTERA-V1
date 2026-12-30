@@ -14,6 +14,10 @@ import {
   type ModelPartInfo,
   matchIndonesianPart,
 } from "./src/utils/glbGlossary.ts";
+import {
+  initServerFirestore,
+  syncLocalStoreToFirestore,
+} from "./serverFirestore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -106,8 +110,11 @@ const CBT_PACKETS_FILE = path.join(DATA_DIR, "cbt_packets.json");
 const CBT_LIVE_FILE = path.join(DATA_DIR, "cbt_live.json");
 const CUSTOM_MODELS_FILE = path.join(DATA_DIR, "custom_models.json");
 const BRAND_SETTINGS_FILE = path.join(DATA_DIR, "brand_settings.json");
+const BRAND_LOADING_SETTINGS_FILE = path.join(DATA_DIR, "brand_loading_settings.json");
 const DEFAULT_BRAND_LOGO_URL = "/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png";
+const DEFAULT_LOADING_VIDEO_URL = "/assets/aistudio/loading-kucing_dabe81b8.mp4";
 const MAX_BRAND_LOGO_BYTES = 2 * 1024 * 1024;
+const MAX_LOADING_VIDEO_BYTES = 5 * 1024 * 1024;
 const BRAND_LOGO_EXTENSIONS = ["png", "jpg", "webp"] as const;
 type BrandLogoExt = (typeof BRAND_LOGO_EXTENSIONS)[number];
 const BRAND_LOGO_MIME_BY_EXT: Record<BrandLogoExt, string> = {
@@ -386,6 +393,7 @@ function saveLocalUsers(users: LocalUserStored[]): void {
   const tmpFile = `${LOCAL_USERS_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(users, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, LOCAL_USERS_FILE);
+  syncLocalStoreToFirestore(LOCAL_USERS_FILE, users);
 }
 
 function hashPassword(password: string, existingSalt?: string): { salt: string; hash: string } {
@@ -430,6 +438,7 @@ function saveSchools(schools: SchoolStored[]): void {
   const tmpFile = `${SCHOOLS_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(schools, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, SCHOOLS_FILE);
+  syncLocalStoreToFirestore(SCHOOLS_FILE, schools);
 }
 
 interface SchoolSharedProfileStored {
@@ -512,6 +521,7 @@ function saveSchoolProfiles(items: SchoolSharedProfileStored[]): void {
   const tmpFile = `${SCHOOL_PROFILES_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, SCHOOL_PROFILES_FILE);
+  syncLocalStoreToFirestore(SCHOOL_PROFILES_FILE, items);
 }
 
 function loadStaffProfiles(): StaffProfileStored[] {
@@ -530,6 +540,7 @@ function saveStaffProfiles(items: StaffProfileStored[]): void {
   const tmpFile = `${STAFF_PROFILES_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, STAFF_PROFILES_FILE);
+  syncLocalStoreToFirestore(STAFF_PROFILES_FILE, items);
 }
 
 function staffRoleRank(role: UserRole): number {
@@ -587,6 +598,7 @@ function saveStudents(students: StudentStored[]): void {
   const tmpFile = `${STUDENTS_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(students, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, STUDENTS_FILE);
+  syncLocalStoreToFirestore(STUDENTS_FILE, students);
 }
 
 function sanitizeStudent(s: StudentStored) {
@@ -635,6 +647,7 @@ function saveJsonArray<T>(filePath: string, items: T[]): void {
   const tmpFile = `${filePath}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, filePath);
+  syncLocalStoreToFirestore(filePath, items);
 }
 
 function ensureOwnerCbtSettings(ownerKey: string): CbtSettingsStored {
@@ -1006,11 +1019,30 @@ interface AuthCheckResult {
   user?: VerifiedUser;
 }
 
+const STAFF_SYNTHETIC_SUFFIX = "@guru.lentera.local";
+const STAFF_USERNAME_PATTERN = /^[a-z0-9][a-z0-9._\-]{2,39}$/;
+
+function decodeVerifiedTokenSignInProvider(idToken: string): string {
+  try {
+    const parts = idToken.split(".");
+    if (parts.length !== 3) return "";
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8")) as {
+      firebase?: { sign_in_provider?: unknown };
+    };
+    return typeof payload?.firebase?.sign_in_provider === "string"
+      ? payload.firebase.sign_in_provider
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 async function verifyFirebaseIdToken(idToken: string): Promise<{
   uid: string;
   email: string;
   emailVerified: boolean;
   name: string;
+  signInProvider: string;
 } | null> {
   if (!FIREBASE_API_KEY || !idToken) return null;
   try {
@@ -1040,6 +1072,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
       email: u.email.trim().toLowerCase(),
       emailVerified: Boolean(u.emailVerified),
       name: u.displayName || u.email,
+      signInProvider: decodeVerifiedTokenSignInProvider(idToken),
     };
   } catch {
     return null;
@@ -1111,16 +1144,123 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
     };
   }
 
-  // 2. Otherwise verify Firebase Auth ID Token (Google Sign-In)
+  // 2. Otherwise verify Firebase Auth ID Token (Google Sign-In or permanent username/password account)
   const decoded = await verifyFirebaseIdToken(token);
   if (!decoded) {
     return {
       ok: false,
       status: 401,
-      error: "Sesi akun Google tidak valid atau telah berakhir. Silakan masuk kembali.",
+      error: "Sesi akun tidak valid atau telah berakhir. Silakan masuk kembali.",
     };
   }
 
+  // 2a. Permanent username/password account mapped to @guru.lentera.local (zero IAM check via caller's ID token)
+  if (
+    decoded.signInProvider === "password" &&
+    decoded.email.endsWith(STAFF_SYNTHETIC_SUFFIX)
+  ) {
+    const username = decoded.email.slice(0, -STAFF_SYNTHETIC_SUFFIX.length);
+    if (!STAFF_USERNAME_PATTERN.test(username)) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Format akun username tidak valid.",
+      };
+    }
+    if (!FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Database akun belum siap di server.",
+      };
+    }
+    try {
+      const staffUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(
+        FIRESTORE_DATABASE_ID
+      )}/documents/staff_accounts/${encodeURIComponent(username)}`;
+
+      const fsRes = await fetch(staffUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (fsRes.status === 404) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Akun username ini telah dihapus oleh Admin Sekolah atau SuperAdmin.",
+        };
+      }
+      if (!fsRes.ok) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Akses ditolak. Pastikan akun username masih terdaftar dan aktif.",
+        };
+      }
+
+      const docData = (await fsRes.json()) as {
+        fields?: {
+          authUid?: { stringValue?: string };
+          active?: { booleanValue?: boolean };
+          role?: { stringValue?: string };
+          nama?: { stringValue?: string };
+          schoolId?: { stringValue?: string };
+          schoolName?: { stringValue?: string };
+        };
+      };
+
+      const storedUid = (docData.fields?.authUid?.stringValue || "").trim();
+      if (storedUid && storedUid !== decoded.uid) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Identitas akun tidak cocok.",
+        };
+      }
+      if (!docData.fields?.active?.booleanValue) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Akses akun Anda sedang dinonaktifkan oleh Admin Sekolah atau SuperAdmin.",
+        };
+      }
+
+      const rawRole = docData.fields?.role?.stringValue;
+      const role: UserRole =
+        rawRole === "superadmin"
+          ? "superadmin"
+          : rawRole === "admin_sekolah"
+            ? "admin_sekolah"
+            : rawRole === "kepsek"
+              ? "kepsek"
+              : "guru";
+
+      return {
+        ok: true,
+        user: {
+          uid: decoded.uid,
+          email: "",
+          username,
+          name: docData.fields?.nama?.stringValue || username,
+          role,
+          schoolId: (docData.fields?.schoolId?.stringValue || "").trim(),
+          schoolName: (docData.fields?.schoolName?.stringValue || "").trim(),
+          provider: "local",
+          idToken: token,
+        },
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        error: "Gagal memverifikasi status akun username Anda. Coba lagi sebentar.",
+      };
+    }
+  }
+
+  // 2b. Google Sign-In strictly requires verified email
   if (!decoded.emailVerified) {
     return {
       ok: false,
@@ -2666,6 +2806,176 @@ app.delete("/api/admin/brand/logo", requireSuperAdmin, (_req, res) => {
     res.status(500).json({
       ok: false,
       error: "Gagal mengembalikan logo bawaan.",
+    });
+  }
+});
+
+interface BrandLoadingVideoSettings {
+  updatedAt: string;
+  updatedAtMs: number;
+  updatedBy: string;
+}
+
+function resolveBrandLoadingVideoFile(): string {
+  const filePath = path.resolve(DATA_DIR, "brand_loading.mp4");
+  if (!filePath.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Path video tidak valid.");
+  }
+  return filePath;
+}
+
+function isValidMp4Buffer(buf: Buffer): boolean {
+  // Standard ISO Base Media File Format header: box size (4 bytes) + "ftyp" (bytes 4..8)
+  if (buf.length < 16) return false;
+  return buf.subarray(4, 8).toString("ascii") === "ftyp";
+}
+
+function loadBrandLoadingVideoSettings(): BrandLoadingVideoSettings | null {
+  try {
+    if (!fs.existsSync(BRAND_LOADING_SETTINGS_FILE)) return null;
+    const filePath = resolveBrandLoadingVideoFile();
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(BRAND_LOADING_SETTINGS_FILE, "utf-8"));
+    return {
+      updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : "",
+      updatedAtMs:
+        typeof raw?.updatedAtMs === "number" && Number.isFinite(raw.updatedAtMs)
+          ? Math.floor(raw.updatedAtMs)
+          : Date.now(),
+      updatedBy: typeof raw?.updatedBy === "string" ? raw.updatedBy : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Public: Fetch active Game Interaktif loading video metadata
+app.get("/api/brand/loading-video", (_req, res) => {
+  const settings = loadBrandLoadingVideoSettings();
+  if (!settings) {
+    res.json({
+      ok: true,
+      hasCustomVideo: false,
+      videoUrl: DEFAULT_LOADING_VIDEO_URL,
+      updatedAt: "",
+      updatedBy: "",
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    hasCustomVideo: true,
+    videoUrl: `/api/brand/loading-video/file?v=${settings.updatedAtMs}`,
+    updatedAt: settings.updatedAt,
+    updatedBy: settings.updatedBy,
+  });
+});
+
+// Public: Stream active custom MP4 loading video (supports Range requests via sendFile)
+app.get("/api/brand/loading-video/file", (_req, res) => {
+  const settings = loadBrandLoadingVideoSettings();
+  if (!settings) {
+    res.redirect(302, DEFAULT_LOADING_VIDEO_URL);
+    return;
+  }
+  const filePath = resolveBrandLoadingVideoFile();
+  res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.sendFile(filePath);
+});
+
+// SuperAdmin: Upload or replace the Game Interaktif MP4 loading video (max 5 MB)
+app.post("/api/admin/brand/loading-video", requireSuperAdmin, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const rawDataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl.trim() : "";
+  const match = rawDataUrl.match(/^data:video\/mp4;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    res.status(400).json({
+      ok: false,
+      error: "Format file tidak valid. Gunakan video MP4.",
+    });
+    return;
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(match[1].replace(/\s+/g, ""), "base64");
+  } catch {
+    res.status(400).json({ ok: false, error: "Data video tidak dapat dibaca." });
+    return;
+  }
+
+  if (buffer.length === 0 || buffer.length > MAX_LOADING_VIDEO_BYTES) {
+    res.status(400).json({
+      ok: false,
+      error: "Ukuran video MP4 maksimal 5 MB.",
+    });
+    return;
+  }
+
+  if (!isValidMp4Buffer(buffer)) {
+    res.status(400).json({
+      ok: false,
+      error: "Isi file bukan video MP4 yang valid.",
+    });
+    return;
+  }
+
+  try {
+    ensureDataDir();
+    const targetPath = resolveBrandLoadingVideoFile();
+    const tmpPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
+    fs.renameSync(tmpPath, targetPath);
+
+    const nowMs = Date.now();
+    const settings: BrandLoadingVideoSettings = {
+      updatedAt: new Date(nowMs).toISOString(),
+      updatedAtMs: nowMs,
+      updatedBy: authUser.email || authUser.username || authUser.uid,
+    };
+    const tmpMetaPath = `${BRAND_LOADING_SETTINGS_FILE}.tmp`;
+    fs.writeFileSync(tmpMetaPath, JSON.stringify(settings, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmpMetaPath, BRAND_LOADING_SETTINGS_FILE);
+
+    res.json({
+      ok: true,
+      hasCustomVideo: true,
+      videoUrl: `/api/brand/loading-video/file?v=${settings.updatedAtMs}`,
+      updatedAt: settings.updatedAt,
+      updatedBy: settings.updatedBy,
+      message: "Video loading MP4 berhasil diperbarui.",
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal menyimpan file video loading di server.",
+    });
+  }
+});
+
+// SuperAdmin: Reset Game Interaktif loading video back to default cat animation
+app.delete("/api/admin/brand/loading-video", requireSuperAdmin, (_req, res) => {
+  try {
+    const filePath = resolveBrandLoadingVideoFile();
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (fs.existsSync(BRAND_LOADING_SETTINGS_FILE)) fs.unlinkSync(BRAND_LOADING_SETTINGS_FILE);
+    res.json({
+      ok: true,
+      hasCustomVideo: false,
+      videoUrl: DEFAULT_LOADING_VIDEO_URL,
+      updatedAt: "",
+      updatedBy: "",
+      message: "Video loading dikembalikan ke bawaan.",
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal mengembalikan video loading bawaan.",
     });
   }
 });
@@ -4630,6 +4940,7 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
 });
 
 async function startServer() {
+  await initServerFirestore(DATA_DIR);
   const isProd = process.env.NODE_ENV === "production";
 
   if (!isProd) {
