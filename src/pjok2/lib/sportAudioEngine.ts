@@ -4,6 +4,8 @@
  * and a 1–8 gymnastics rhythm metronome. All state persists cleanly in localStorage.
  */
 
+import { getSelectedTtsVoice, getTtsVoicePreset } from '../../utils/ttsVoices';
+
 export type SportSfxKind =
   | 'whistle'
   | 'hit_soft'
@@ -50,6 +52,8 @@ class SportAudioEngine {
   private utteranceSeq = 0;
   private safetyTimer: number | null = null;
   private speakingListeners = new Set<(speaking: boolean) => void>();
+  private statusListeners = new Set<(info: { engine: 'ai' | 'browser' | null; code?: string; message?: string }) => void>();
+  private lastEngineInfo: { engine: 'ai' | 'browser' | null; code?: string; message?: string } = { engine: null };
   private authTokenProvider: (() => Promise<string | null>) | null = null;
   private avatarStyle: SportAvatarStyle = 'guru_pjok';
   private audioCache = new Map<string, string>();
@@ -65,6 +69,27 @@ class SportAudioEngine {
         // ignore listener error
       }
     });
+  }
+
+  private notifyStatus(info: { engine: 'ai' | 'browser' | null; code?: string; message?: string }): void {
+    this.lastEngineInfo = info;
+    this.statusListeners.forEach((fn) => {
+      try {
+        fn(info);
+      } catch {
+        // ignore listener error
+      }
+    });
+  }
+
+  subscribeEngineStatus(
+    listener: (info: { engine: 'ai' | 'browser' | null; code?: string; message?: string }) => void,
+  ): () => void {
+    this.statusListeners.add(listener);
+    listener(this.lastEngineInfo);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
   }
 
   private clearSafetyTimer(): void {
@@ -205,11 +230,14 @@ class SportAudioEngine {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(clean);
       u.lang = 'id-ID';
-      u.rate = options?.rate ?? 0.98;
-      const isMale = this.avatarStyle !== 'bu_guru';
+      u.rate = options?.rate ?? 0.95;
+      const selectedVoiceId = getSelectedTtsVoice(this.avatarStyle);
+      const preset = getTtsVoicePreset(selectedVoiceId);
+      const isMale = preset ? preset.gender === 'male' : this.avatarStyle !== 'bu_guru';
       u.pitch =
         options?.pitch ??
-        (this.avatarStyle === 'bu_guru' ? 1.04 : this.avatarStyle === 'guru_pjok' ? 0.96 : 0.92);
+        preset?.fallbackPitch ??
+        (this.avatarStyle === 'bu_guru' ? 1.04 : this.avatarStyle === 'guru_pjok' ? 0.88 : 0.8);
 
       const voices = window.speechSynthesis.getVoices();
       const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id'));
@@ -342,18 +370,26 @@ class SportAudioEngine {
 
     // Fast path for rapid 1-8 rhythm beat counting
     if (options?.skipAiTts) {
+      this.notifyStatus({ engine: 'browser' });
       this.speakWithBrowserFallback(clean, seq, options);
       return;
     }
 
-    const cacheKey = `${this.avatarStyle}:${clean}`;
+    const selectedVoice = getSelectedTtsVoice(this.avatarStyle);
+    const cacheKey = `${this.avatarStyle}:${selectedVoice}:${clean}`;
     const cachedUrl = this.audioCache.get(cacheKey);
     if (cachedUrl) {
+      this.notifyStatus({ engine: 'ai' });
       this.playCachedBlob(cachedUrl, seq, options);
       return;
     }
 
     if (!this.authTokenProvider) {
+      this.notifyStatus({
+        engine: 'browser',
+        code: 'NO_AUTH',
+        message: 'Masuk dengan akun guru untuk memakai suara AI alami.',
+      });
       this.speakWithBrowserFallback(clean, seq, options);
       return;
     }
@@ -373,19 +409,33 @@ class SportAudioEngine {
           body: JSON.stringify({
             text: clean.slice(0, 2400),
             avatarStyle: this.avatarStyle,
+            voice: selectedVoice,
           }),
           signal: controller.signal,
         });
         if (this.abortFetch === controller) this.abortFetch = null;
         if (this.utteranceSeq !== seq) return;
-        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
 
-        const data = (await res.json()) as {
+        const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           audioBase64?: string;
           mimeType?: string;
-        };
-        if (!data.ok || !data.audioBase64) throw new Error('Audio kosong');
+          code?: string;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok || !data.audioBase64) {
+          this.notifyStatus({
+            engine: 'browser',
+            code: data?.code || `HTTP_${res.status}`,
+            message:
+              data?.code === 'NO_GEMINI_KEY'
+                ? 'Suara AI Gemini belum aktif pada akun/server ini (sementara memakai suara browser cadangan).'
+                : data?.error || 'Suara AI sedang sibuk (sementara memakai suara browser cadangan).',
+          });
+          this.speakWithBrowserFallback(clean, seq, options);
+          return;
+        }
 
         const binary = atob(data.audioBase64);
         const bytes = new Uint8Array(binary.length);
@@ -405,10 +455,16 @@ class SportAudioEngine {
         }
         this.audioCache.set(cacheKey, blobUrl);
         if (this.utteranceSeq !== seq) return;
+        this.notifyStatus({ engine: 'ai' });
         this.playCachedBlob(blobUrl, seq, options);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (this.utteranceSeq !== seq) return;
+        this.notifyStatus({
+          engine: 'browser',
+          code: 'NETWORK_ERROR',
+          message: 'Tidak dapat terhubung ke layanan suara AI (sementara memakai suara browser cadangan).',
+        });
         this.speakWithBrowserFallback(clean, seq, options);
       }
     })();

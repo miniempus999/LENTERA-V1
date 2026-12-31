@@ -1853,27 +1853,41 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     { fileName: "gerhana_bulan.glb", sizeBytes: 6277744 },
     { fileName: "gerhana_bulan_total_by_agung_surya.glb", sizeBytes: 2136996 },
     { fileName: "gigi_manusia_zick.glb", sizeBytes: 2374220 },
+    { fileName: "heading bola sepak penjelasan.glb", sizeBytes: 3088928 },
     { fileName: "holy_kaaba_-_mecca_-_low_poly.glb", sizeBytes: 2917816 },
     { fileName: "layers_of_the_earth.glb", sizeBytes: 4422084 },
     { fileName: "life_cycle_of_a_butterfly.glb", sizeBytes: 4238340 },
     { fileName: "life_cycle_of_a_frog.glb", sizeBytes: 5401004 },
     { fileName: "limas_alas_segiempat.glb", sizeBytes: 550440 },
+    { fileName: "lob badminton penjelasan.glb", sizeBytes: 3039204 },
     { fileName: "low-poly_3d_abacussempoa.glb", sizeBytes: 152588 },
     { fileName: "magnets_attracting_field.glb", sizeBytes: 1040288 },
     { fileName: "matematika.glb", sizeBytes: 70224 },
+    { fileName: "menghentikan bola sepak penjelasan.glb", sizeBytes: 3089396 },
+    { fileName: "mengoper bola sepak penjelasan.glb", sizeBytes: 3067548 },
     { fileName: "monumen_nasional__monas.glb", sizeBytes: 354680 },
     { fileName: "mosque.glb", sizeBytes: 6873940 },
     { fileName: "muslim_prayer_islam_salah.glb", sizeBytes: 9292348 },
     { fileName: "organ_tubuh-sistem_pencernaan.glb", sizeBytes: 1926036 },
     { fileName: "overhead pass basket lapangan.glb", sizeBytes: 1455376 },
+    { fileName: "overhead pass basket penjelasan.glb", sizeBytes: 3536688 },
     { fileName: "paru-paru.glb", sizeBytes: 2629800 },
+    { fileName: "passing atas voli penjelasan.glb", sizeBytes: 4694156 },
+    { fileName: "passing bawah voli penjelasan.glb", sizeBytes: 2565112 },
     { fileName: "pizza.glb", sizeBytes: 14268584 },
     { fileName: "retro_soroban_-_japanese_abacus.glb", sizeBytes: 352960 },
     { fileName: "rumah_gadang_sumatra_barat_indonesia.glb", sizeBytes: 845360 },
     { fileName: "sasando.glb", sizeBytes: 3403320 },
     { fileName: "scales.glb", sizeBytes: 1289112 },
+    { fileName: "servis atas voli penjelasan.glb", sizeBytes: 3883976 },
+    { fileName: "servis bawah voli penjelasan.glb", sizeBytes: 3903692 },
+    { fileName: "servis panjang badminton penjelasan.glb", sizeBytes: 2937420 },
+    { fileName: "servis pendek badminton penjelasan.glb", sizeBytes: 2814876 },
     { fileName: "shooting basket lapangan.glb", sizeBytes: 1639212 },
+    { fileName: "shooting basket penjelasan.glb", sizeBytes: 3696444 },
+    { fileName: "shooting bola sepak penjelasan.glb", sizeBytes: 3045436 },
     { fileName: "skeleton.glb", sizeBytes: 8121632 },
+    { fileName: "smash badminton penjelasan.glb", sizeBytes: 3026816 },
     { fileName: "struktur_lapisan_bumi.glb", sizeBytes: 3161528 },
     { fileName: "tata_surya.glb", sizeBytes: 6788632 },
     { fileName: "turbin_angin.glb", sizeBytes: 181320 },
@@ -1881,6 +1895,9 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     { fileName: "watermill.glb", sizeBytes: 13461424 },
     { fileName: "wind_turbine.glb", sizeBytes: 5377028 },
     { fileName: "ww1_vintage_compass.glb", sizeBytes: 4639296 },
+    { fileName: "bounce pass basket penjelasan.glb", sizeBytes: 3539088 },
+    { fileName: "chest pass basket penjelasan.glb", sizeBytes: 3535804 },
+    { fileName: "dribel basket penjelasan.glb", sizeBytes: 1958152 },
   ];
   const activeGhFileSet = new Set(GITHUB_LARGE_MODELS.map((g) => g.fileName));
 
@@ -2050,14 +2067,213 @@ app.get("/api/config", (_req, res) => {
     aiConfigured: {
       gemini: Boolean(ai),
       groq: Boolean(GROQ_API_KEY),
+      tts: Boolean(audioAiDefault) || schoolAudioAiClients.size > 0,
     },
   });
 });
 
-// List permanently stored & auto-discovered 3D GLB models
-app.get("/api/models", (_req, res) => {
+// Live GitHub catalog discovery cache (10 min TTL) so newly uploaded .glb/.mp4 files appear for all schools automatically
+const GITHUB_REPO_OWNER = "miniempus999";
+const GITHUB_REPO_NAME = "Lentera-Guru";
+const GITHUB_REPO_BRANCH = "main";
+const GITHUB_SYNC_TTL_MS = 10 * 60 * 1000;
+
+interface GithubMediaEntry {
+  fileName: string;
+  sizeBytes: number;
+  dir: string;
+}
+
+const GITHUB_CURATED_VIDEOS: GithubMediaEntry[] = [
+  { fileName: "bounce pass basket 3D.mp4", sizeBytes: 716289, dir: "public/video" },
+  { fileName: "chest pass basket 3D.mp4", sizeBytes: 688379, dir: "public/video" },
+  { fileName: "dribel basket 3D.mp4", sizeBytes: 875310, dir: "public/video" },
+  { fileName: "heading bola sepak 3D.mp4", sizeBytes: 1479929, dir: "public/video" },
+  { fileName: "menghentikan bola sepak 3D.mp4", sizeBytes: 1387143, dir: "public/video" },
+  { fileName: "mengoper bola sepak 3D.mp4", sizeBytes: 1562689, dir: "public/video" },
+  { fileName: "overhead pass basket 3D.mp4", sizeBytes: 709107, dir: "public/video" },
+  { fileName: "passing atas voli 3D.mp4", sizeBytes: 1125936, dir: "public/video" },
+  { fileName: "passing bawah voli 3D.mp4", sizeBytes: 1476668, dir: "public/video" },
+  { fileName: "servis atas voli 3D.mp4", sizeBytes: 1150194, dir: "public/video" },
+  { fileName: "servis bawah voli 3D.mp4", sizeBytes: 1187656, dir: "public/video" },
+  { fileName: "shooting basket 3D.mp4", sizeBytes: 686841, dir: "public/video" },
+  { fileName: "shooting bola sepak 3D.mp4", sizeBytes: 1792282, dir: "public/video" },
+];
+
+let githubModelsCache: { fetchedAt: number; entries: GithubMediaEntry[] } = {
+  fetchedAt: 0,
+  entries: [],
+};
+let githubVideosCache: { fetchedAt: number; entries: GithubMediaEntry[] } = {
+  fetchedAt: 0,
+  entries: [...GITHUB_CURATED_VIDEOS],
+};
+
+function isDuplicateCopyFileName(fileName: string): boolean {
+  return /\s*\(\d+\)\.(glb|mp4)$/i.test(fileName);
+}
+
+function buildGithubRawUrl(dir: string, fileName: string): string {
+  return `https://raw.githubusercontent.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/${GITHUB_REPO_BRANCH}/${dir}/${encodeURIComponent(fileName)}`;
+}
+
+function formatVideoTitle(fileName: string): string {
+  return fileName
+    .replace(/\.mp4$/i, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .replace(/\b3d\b/gi, "3D");
+}
+
+function detectPjokCaborServer(text: string): "bola_basket" | "bulu_tangkis" | "bola_voli" | "sepak_bola" | null {
+  const lower = text.toLowerCase();
+  if (
+    /\bbasket\b|basketball|drib(?:el|ble)|lay.?up|chest.?pass|bounce.?pass|overhead.?pass|shooting.?basket|slam.?dunk/.test(
+      lower
+    )
+  ) {
+    return "bola_basket";
+  }
+  if (/badminton|bulu.?tangkis|\blob\b|raket|servis.?(panjang|pendek)/.test(lower)) {
+    return "bulu_tangkis";
+  }
+  if (/\bvoli\b|volley|volleyball|spike|passing.?(bawah|atas)|servis.?(atas|bawah)|blocking.?voli/.test(lower)) {
+    return "bola_voli";
+  }
+  if (
+    /sepak.?bola|bola.?sepak|soccer|football|futsal|kiper|goalkeep|penalti|sundul|heading|tendang.?bola|menghentikan.?bola|mengoper.?bola/.test(
+      lower
+    )
+  ) {
+    return "sepak_bola";
+  }
+  return null;
+}
+
+async function fetchGithubDirListing(dir: string, ext: ".glb" | ".mp4"): Promise<GithubMediaEntry[] | null> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/contents/${dir}?ref=${GITHUB_REPO_BRANCH}`,
+      {
+        headers: {
+          "User-Agent": "Lentera-Guru-Media-Sync",
+          Accept: "application/vnd.github+json",
+        },
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!res.ok) return null;
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) return null;
+    const out: GithubMediaEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as { type?: unknown; name?: unknown; size?: unknown };
+      if (rec.type !== "file" || typeof rec.name !== "string") continue;
+      const name = path.basename(rec.name.trim());
+      if (!name || !name.toLowerCase().endsWith(ext)) continue;
+      if (name === "water_cycle (1).glb") continue;
+      if (ext === ".mp4" && isDuplicateCopyFileName(name)) continue;
+      out.push({
+        fileName: name,
+        sizeBytes: typeof rec.size === "number" && rec.size >= 0 ? rec.size : 0,
+        dir,
+      });
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function getDiscoveredGithubModels(): Promise<GithubMediaEntry[]> {
+  if (Date.now() - githubModelsCache.fetchedAt < GITHUB_SYNC_TTL_MS) {
+    return githubModelsCache.entries;
+  }
+  const listing = await fetchGithubDirListing("public/models", ".glb");
+  githubModelsCache = {
+    fetchedAt: Date.now(),
+    entries: listing ?? githubModelsCache.entries,
+  };
+  return githubModelsCache.entries;
+}
+
+async function getDiscoveredGithubVideos(): Promise<GithubMediaEntry[]> {
+  if (Date.now() - githubVideosCache.fetchedAt < GITHUB_SYNC_TTL_MS && githubVideosCache.entries.length > 0) {
+    return githubVideosCache.entries;
+  }
+  const [videoDir, videosDir] = await Promise.all([
+    fetchGithubDirListing("public/video", ".mp4"),
+    fetchGithubDirListing("public/videos", ".mp4"),
+  ]);
+  const merged = new Map<string, GithubMediaEntry>();
+  for (const base of GITHUB_CURATED_VIDEOS) {
+    merged.set(base.fileName.toLowerCase(), base);
+  }
+  for (const live of [...(videoDir || []), ...(videosDir || [])]) {
+    merged.set(live.fileName.toLowerCase(), live);
+  }
+  const list = Array.from(merged.values()).sort((a, b) => a.fileName.localeCompare(b.fileName, "id"));
+  githubVideosCache = {
+    fetchedAt: Date.now(),
+    entries: list,
+  };
+  return list;
+}
+
+// List permanently stored & auto-discovered 3D GLB models (synced with GitHub public/models/)
+app.get("/api/models", async (_req, res) => {
   const models = loadSyncedCustomModels();
-  res.json({ ok: true, models });
+  const existingFiles = new Set(models.map((m) => path.basename(m.fileName || "").toLowerCase()));
+  const remoteEntries = await getDiscoveredGithubModels();
+  const merged: CustomModelRecord[] = [...models];
+
+  for (const entry of remoteEntries) {
+    const lower = entry.fileName.toLowerCase();
+    if (existingFiles.has(lower) || isDuplicateCopyFileName(entry.fileName)) continue;
+    const suggested = suggestModelMeta(entry.fileName);
+    merged.push({
+      id: `mdl_gh_${crypto.createHash("sha1").update(entry.fileName).digest("hex").slice(0, 12)}`,
+      title: suggested.title,
+      fileName: entry.fileName,
+      url: buildGithubRawUrl(entry.dir, entry.fileName),
+      source: "link",
+      mapel: suggested.mapel,
+      ...(suggested.topic ? { topic: suggested.topic } : {}),
+      kelasList: suggested.kelasList,
+      description: suggested.description,
+      funFact: suggested.funFact,
+      ...(suggested.parts && suggested.parts.length > 0 ? { parts: suggested.parts } : {}),
+      sizeBytes: entry.sizeBytes,
+      createdAt: new Date().toLocaleDateString("id-ID"),
+    });
+    existingFiles.add(lower);
+  }
+
+  res.json({ ok: true, models: merged });
+});
+
+// List PJOK 3D MP4 videos hosted on public GitHub repo (public/video/ and public/videos/)
+app.get("/api/pjok/videos", async (_req, res) => {
+  const entries = await getDiscoveredGithubVideos();
+  const videos = entries
+    .map((entry) => {
+      const cabor = detectPjokCaborServer(entry.fileName);
+      if (!cabor) return null;
+      return {
+        id: `vid_gh_${crypto.createHash("sha1").update(entry.fileName).digest("hex").slice(0, 12)}`,
+        cabor,
+        fileName: entry.fileName,
+        title: formatVideoTitle(entry.fileName),
+        url: buildGithubRawUrl(entry.dir, entry.fileName),
+        sizeBytes: entry.sizeBytes,
+        description: `Video 3D teknik ${formatVideoTitle(entry.fileName)} untuk pembelajaran PJOK semua sekolah.`,
+      };
+    })
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+  res.json({ ok: true, videos });
 });
 
 // Upload a binary GLB file directly into public/models/ (persistent across refreshes & ready for GitHub sync)
@@ -4838,8 +5054,208 @@ app.post("/api/quiz/generate", requireAuthorizedUser, async (req, res) => {
   });
 });
 
+// Automatically analyze a silent PJOK MP4 video (keyframes + metadata) and generate
+// synced Indonesian elementary PE coaching narration via Gemini Interactions API.
+const ALLOWED_VIDEO_NARRATION_CABORS = new Set([
+  "bola_voli",
+  "sepak_bola",
+  "bola_basket",
+  "bulu_tangkis",
+  "atletik",
+  "senam_lantai",
+  "pjok",
+]);
+const ALLOWED_FRAME_MIMES = new Set(["image/jpeg", "image/webp", "image/png"]);
+const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
+
+app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  const title = String(req.body?.title || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  const fileName = String(req.body?.fileName || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  const rawCabor = String(req.body?.cabor || "pjok").trim().toLowerCase();
+  const cabor = ALLOWED_VIDEO_NARRATION_CABORS.has(rawCabor) ? rawCabor : "pjok";
+  const rawDuration = Number(req.body?.durationSec);
+  const durationSec =
+    Number.isFinite(rawDuration) && rawDuration > 0
+      ? Math.min(3600, Math.round(rawDuration * 10) / 10)
+      : 0;
+
+  if (!title && !fileName) {
+    res.status(400).json({ ok: false, error: "Judul atau nama file video wajib diisi." });
+    return;
+  }
+
+  const rawFrames = Array.isArray(req.body?.frames) ? req.body.frames.slice(0, 4) : [];
+  const validFrames: Array<{ pct: number; mimeType: string; data: string }> = [];
+  for (const frame of rawFrames) {
+    if (!frame || typeof frame !== "object") continue;
+    const mimeType = String((frame as { mimeType?: unknown }).mimeType || "")
+      .trim()
+      .toLowerCase();
+    const data = String((frame as { data?: unknown }).data || "").trim();
+    const pctRaw = Number((frame as { pct?: unknown }).pct);
+    const pct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, Math.round(pctRaw))) : 50;
+    if (
+      ALLOWED_FRAME_MIMES.has(mimeType) &&
+      data.length > 64 &&
+      data.length <= 350000 &&
+      BASE64_PATTERN.test(data)
+    ) {
+      validFrames.push({ pct, mimeType, data });
+    }
+  }
+
+  const { client } = getGeminiClientForSchool(authUser?.schoolId);
+  if (!client) {
+    res.status(503).json({
+      ok: false,
+      error: "Layanan AI belum aktif di server untuk membaca video ini.",
+    });
+    return;
+  }
+
+  const caborName = cabor.replace(/_/g, " ");
+  const promptText = [
+    `Video PJOK SD: "${title || fileName}" (file: "${fileName || title}", cabang: ${caborName}${durationSec > 0 ? `, durasi sekitar ${Math.round(durationSec)} detik` : ""}).`,
+    validFrames.length > 0
+      ? `Berikut ${validFrames.length} cuplikan visual dari awal sampai akhir video (${validFrames.map((f) => `${f.pct}%`).join(", ")}). Amati posisi tubuh, tangan, kaki, bola/alat, dan alur gerakannya secara akurat.`
+      : "Tidak ada cuplikan gambar yang bisa diambil, jadi susun narasi teknik yang akurat berdasarkan judul dan cabang olahraganya.",
+    "Buat tepat 4 segmen narasi suara guru PJOK SD dalam Bahasa Indonesia yang ramah, semangat, singkat, jelas, dan mudah diikuti siswa (masing-masing 2-3 kalimat pendek, tanpa markdown/emoji/simbol aneh).",
+    "Bagi waktu startPct dan endPct secara berurutan dari 0 sampai 100 (misalnya 0-22, 22-50, 50-78, 78-100).",
+  ].join("\n");
+
+  const inputBlocks: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; mime_type: string; data: string }
+  > = validFrames.map((f) => ({
+    type: "image" as const,
+    mime_type: f.mimeType,
+    data: f.data,
+  }));
+  inputBlocks.push({ type: "text", text: promptText });
+
+  const schema = {
+    type: "object",
+    properties: {
+      segments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string", description: "Label singkat tahap (contoh: Pembuka, Sikap Awal, Gerak Inti, Sikap Akhir)." },
+            text: { type: "string", description: "Narasi lisan Bahasa Indonesia yang siap dibacakan guru." },
+            startPct: { type: "number", description: "Persen mulai segmen (0-95)." },
+            endPct: { type: "number", description: "Persen selesai segmen (5-100)." },
+          },
+          required: ["label", "text", "startPct", "endPct"],
+        },
+      },
+    },
+    required: ["segments"],
+  };
+
+  const modelsToTry = ["gemini-helium", "gemini-3.5-flash-lite"];
+  let lastErrMsg = "Model AI tidak merespons.";
+
+  for (const model of modelsToTry) {
+    try {
+      const interaction = await client.interactions.create({
+        model,
+        input: inputBlocks,
+        system_instruction:
+          "Kamu adalah Guru PJOK Sekolah Dasar Indonesia yang ceria, jelas, dan mengutamakan keselamatan gerak siswa. Berikan hanya JSON valid sesuai skema.",
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema,
+        },
+        generation_config: { thinking_level: "low" },
+        store: false,
+      });
+
+      const rawJson = (interaction.output_text || "").trim();
+      const parsed = JSON.parse(rawJson) as {
+        segments?: Array<{
+          label?: unknown;
+          text?: unknown;
+          startPct?: unknown;
+          endPct?: unknown;
+        }>;
+      };
+      const rawSegs = Array.isArray(parsed?.segments) ? parsed.segments : [];
+      const cleaned = rawSegs
+        .slice(0, 5)
+        .map((seg, i, arr) => {
+          const label = String(seg.label || `Tahap ${i + 1}`)
+            .replace(/[*#_`~]+/g, "")
+            .trim()
+            .slice(0, 40);
+          const text = String(seg.text || "")
+            .replace(/[*#_`~]+/g, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 600);
+          const fallbackStart = Math.round((i / arr.length) * 100);
+          const fallbackEnd = Math.round(((i + 1) / arr.length) * 100);
+          const startPct = Number.isFinite(Number(seg.startPct))
+            ? Math.max(0, Math.min(95, Math.round(Number(seg.startPct))))
+            : fallbackStart;
+          const endPct = Number.isFinite(Number(seg.endPct))
+            ? Math.max(startPct + 5, Math.min(100, Math.round(Number(seg.endPct))))
+            : Math.max(startPct + 5, fallbackEnd);
+          return {
+            id: `ai_${i}`,
+            label,
+            text,
+            startPct,
+            endPct,
+          };
+        })
+        .filter((s) => s.text.length >= 12);
+
+      if (cleaned.length >= 2) {
+        cleaned[0].startPct = 0;
+        cleaned[cleaned.length - 1].endPct = 100;
+        for (let i = 1; i < cleaned.length; i += 1) {
+          if (cleaned[i].startPct < cleaned[i - 1].endPct) {
+            cleaned[i].startPct = cleaned[i - 1].endPct;
+          }
+          if (cleaned[i].endPct <= cleaned[i].startPct) {
+            cleaned[i].endPct = Math.min(100, cleaned[i].startPct + 10);
+          }
+        }
+        cleaned[cleaned.length - 1].endPct = 100;
+
+        res.json({
+          ok: true,
+          model,
+          usedVisualFrames: validFrames.length > 0,
+          segments: cleaned,
+        });
+        return;
+      }
+      lastErrMsg = "Hasil narasi AI kosong.";
+    } catch (err) {
+      lastErrMsg = err instanceof Error ? err.message : "Gagal memanggil Gemini.";
+      console.error(`Video narration (${model}) failed:`, lastErrMsg.slice(0, 200));
+    }
+  }
+
+  res.status(502).json({
+    ok: false,
+    error: "AI belum berhasil membaca video saat ini. Narasi bawaan tetap siap digunakan.",
+  });
+});
+
 // Natural Indonesian teacher speech synthesis via Gemini TTS (v1beta)
 const MAX_TTS_TEXT_LENGTH = 2500;
+const ALLOWED_TTS_VOICES = new Set(["Puck", "Charon", "Fenrir", "Kore", "Zephyr"]);
 app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
   const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
   const rawText = String(req.body?.text || "")
@@ -4849,6 +5265,7 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
   const rawAvatar = req.body?.avatarStyle;
   const avatarStyle =
     rawAvatar === "pak_guru" || rawAvatar === "guru_pjok" ? rawAvatar : "bu_guru";
+  const requestedVoice = String(req.body?.voice || "").trim();
 
   if (!rawText || rawText.length > MAX_TTS_TEXT_LENGTH) {
     res.status(400).json({
@@ -4862,18 +5279,28 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
   if (!audioClient) {
     res.status(503).json({
       ok: false,
-      error: "Layanan suara AI belum aktif di server.",
+      code: "NO_GEMINI_KEY",
+      error: "Layanan suara AI Gemini belum aktif pada akun/server ini.",
     });
     return;
   }
 
-  const voice = avatarStyle === "bu_guru" ? "Kore" : "Charon";
-  const style =
-    avatarStyle === "guru_pjok"
-      ? "Energetic, warm, encouraging, cheerful, articulate Indonesian male elementary school PE sports teacher coaching students clearly at a steady friendly pace"
-      : avatarStyle === "pak_guru"
-        ? "Warm, friendly, cheerful, articulate Indonesian male elementary school teacher explaining clearly to young students at a calm pace"
-        : "Warm, gentle, cheerful, articulate Indonesian female elementary school teacher explaining clearly to young students at a calm pace";
+  const defaultVoice =
+    avatarStyle === "bu_guru"
+      ? "Kore"
+      : avatarStyle === "guru_pjok"
+        ? "Puck"
+        : "Charon";
+  const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : defaultVoice;
+  const isFemaleVoice = voice === "Kore" || voice === "Zephyr";
+
+  const style = isFemaleVoice
+    ? "Natural, warm, expressive, conversational Indonesian female elementary school teacher speaking cheerfully to kids, smooth human intonation, not robotic or stiff"
+    : voice === "Fenrir"
+      ? "Confident, sporty, energetic, clear Indonesian male PE coach giving lively encouragement to elementary school students on the court, natural human warmth"
+      : voice === "Puck"
+        ? "Lively, cheerful, friendly, expressive Indonesian male PE teacher talking naturally and warmly to young students with engaging smiling intonation"
+        : "Warm, calm, reassuring, natural Indonesian male elementary school teacher explaining clearly with relaxed human pacing and friendly intonation";
 
   const invokeTts = async (includeLanguage: boolean) => {
     return audioClient.interactions.create({

@@ -42,6 +42,7 @@ import {
   translateFallbackPartLabel,
 } from "../../utils/glbGlossary";
 import { isPjokMapelText } from "../../utils/teacherAvatars";
+import { getSelectedTtsVoice } from "../../utils/ttsVoices";
 import { FloatingTeacherPresenter } from "../FloatingTeacherPresenter";
 
 interface GlbModelViewerProps {
@@ -1699,7 +1700,8 @@ export const GlbModelViewer: React.FC<GlbModelViewerProps> = ({
     stopSpeech();
     setShowFloatingGuru(true);
     const sessionId = ttsSessionRef.current;
-    const cacheKey = `${voiceStyle}:${clean}`;
+    const selectedVoice = getSelectedTtsVoice(voiceStyle);
+    const cacheKey = `${voiceStyle}:${selectedVoice}:${clean}`;
     const cachedUrl = audioCacheRef.current.get(cacheKey);
     if (cachedUrl) {
       playBlobAudio(cachedUrl, sessionId);
@@ -1720,7 +1722,11 @@ export const GlbModelViewer: React.FC<GlbModelViewerProps> = ({
         const res = await fetch("/api/tts", {
           method: "POST",
           headers,
-          body: JSON.stringify({ text: clean.slice(0, 2400), avatarStyle: voiceStyle }),
+          body: JSON.stringify({
+            text: clean.slice(0, 2400),
+            avatarStyle: voiceStyle,
+            voice: selectedVoice,
+          }),
           signal: controller.signal,
         });
         abortTtsRef.current = null;

@@ -44,6 +44,7 @@ import {
   isPjokMapelText,
   normalizeAvatarStyle,
 } from "../utils/teacherAvatars";
+import { getSelectedTtsVoice } from "../utils/ttsVoices";
 import { FloatingTeacherPresenter } from "./FloatingTeacherPresenter";
 import { AvatarPose, TeacherAvatar } from "./TeacherAvatar";
 import { Pjok2Host } from "./Pjok2Host";
@@ -455,7 +456,8 @@ export const MateriPresenter: React.FC<MateriPresenterProps> = ({
       stopSpeech();
       setShowGuru(true);
       const sessionId = speechSessionRef.current;
-      const cacheKey = `${slide.id}:${avatarStyle}:${hashText(clean)}`;
+      const selectedVoice = getSelectedTtsVoice(avatarStyle);
+      const cacheKey = `${slide.id}:${avatarStyle}:${selectedVoice}:${hashText(clean)}`;
       const cachedUrl = audioCacheRef.current.get(cacheKey);
       if (cachedUrl) {
         playBlobUrl(cachedUrl, sessionId);
@@ -479,7 +481,7 @@ export const MateriPresenter: React.FC<MateriPresenterProps> = ({
         const res = await fetch("/api/tts", {
           method: "POST",
           headers,
-          body: JSON.stringify({ text: clean, avatarStyle }),
+          body: JSON.stringify({ text: clean, avatarStyle, voice: selectedVoice }),
           signal: controller.signal,
         });
         abortFetchRef.current = null;
