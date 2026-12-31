@@ -57,6 +57,7 @@ class SportAudioEngine {
   private authTokenProvider: (() => Promise<string | null>) | null = null;
   private avatarStyle: SportAvatarStyle = 'guru_pjok';
   private audioCache = new Map<string, string>();
+  private inFlightCache = new Map<string, Promise<{ blobUrl: string | null; code?: string; message?: string }>>();
   private activeAudio: HTMLAudioElement | null = null;
   private abortFetch: AbortController | null = null;
 
@@ -205,26 +206,31 @@ class SportAudioEngine {
   private speakWithBrowserFallback(
     clean: string,
     seq: number,
-    options?: { rate?: number; pitch?: number },
+    options?: { rate?: number; pitch?: number; onStart?: () => void; onEnd?: () => void },
   ): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       if (this.utteranceSeq === seq) {
         this.clearSafetyTimer();
         this.isSpeaking = false;
         this.notifySpeaking();
+        options?.onEnd?.();
       }
       return;
     }
-    const estMs = Math.min(11500, Math.max(2600, Math.round(clean.length * 82)));
+    const estMs = Math.min(13000, Math.max(2600, Math.round(clean.length * 82)));
+    let ended = false;
+    let started = false;
     const finish = () => {
-      if (this.utteranceSeq !== seq) return;
+      if (ended || this.utteranceSeq !== seq) return;
+      ended = true;
       this.clearSafetyTimer();
       this.isSpeaking = false;
       this.notifySpeaking();
+      options?.onEnd?.();
     };
     this.clearSafetyTimer();
     this.holdMaxUntil = Date.now() + estMs;
-    this.safetyTimer = window.setTimeout(finish, estMs + 150);
+    this.safetyTimer = window.setTimeout(finish, estMs + 300);
 
     try {
       window.speechSynthesis.cancel();
@@ -258,11 +264,24 @@ class SportAudioEngine {
         this.speakStartedAt = Date.now();
         this.holdMaxUntil = Date.now() + estMs;
         this.notifySpeaking();
+        if (!started) {
+          started = true;
+          options?.onStart?.();
+        }
       };
       u.onend = finish;
       u.onerror = finish;
 
       window.speechSynthesis.speak(u);
+      if (!started && this.utteranceSeq === seq) {
+        // Safety trigger in case a browser delays or skips onstart
+        window.setTimeout(() => {
+          if (!started && !ended && this.utteranceSeq === seq) {
+            started = true;
+            options?.onStart?.();
+          }
+        }, 120);
+      }
     } catch {
       finish();
     }
@@ -271,16 +290,20 @@ class SportAudioEngine {
   private playCachedBlob(
     blobUrl: string,
     seq: number,
-    options?: { rate?: number },
+    options?: { rate?: number; onStart?: () => void; onEnd?: () => void },
   ): void {
+    let ended = false;
+    let started = false;
     const finish = () => {
-      if (this.utteranceSeq !== seq) return;
+      if (ended || this.utteranceSeq !== seq) return;
+      ended = true;
       if (this.activeAudio) {
         this.activeAudio = null;
       }
       this.clearSafetyTimer();
       this.isSpeaking = false;
       this.notifySpeaking();
+      options?.onEnd?.();
     };
 
     try {
@@ -309,6 +332,10 @@ class SportAudioEngine {
           this.safetyTimer = window.setTimeout(finish, ms + 250);
         }
         this.notifySpeaking();
+        if (!started) {
+          started = true;
+          options?.onStart?.();
+        }
       };
       audio.onended = finish;
       audio.onerror = finish;
@@ -324,98 +351,67 @@ class SportAudioEngine {
     }
   }
 
-  /** Speaks Indonesian text using the same natural Gemini AI teacher voice (/api/tts) as Slide Presenter. */
-  speak(
-    text: string,
-    options?: {
-      force?: boolean;
-      rate?: number;
-      pitch?: number;
-      syncHold?: boolean;
-      skipAiTts?: boolean;
-    },
-  ): void {
-    const clean = text.replace(/[*#_`~]+/g, '').replace(/\s+/g, ' ').trim();
-    if (!clean) return;
+  private cleanTextForTts(text: string): string {
+    return text.replace(/[*#_`~]+/g, '').replace(/\s+/g, ' ').trim();
+  }
 
-    const now = Date.now();
-    const force = options?.force ?? false;
-    if (!force && clean === this.lastSpoken && now - this.lastSpokenAt < 2500) {
-      return;
-    }
-
-    // Stop any previous audio or in-flight request cleanly
-    this.cancelActiveMedia();
-
-    this.lastSpoken = clean;
-    this.lastSpokenAt = now;
-    const seq = ++this.utteranceSeq;
-    const wantHold = Boolean(options?.syncHold);
-    const estMs = Math.min(18000, Math.max(4500, Math.round(clean.length * 105)));
-
-    this.clearSafetyTimer();
-    this.syncHoldEnabled = wantHold;
-    this.isSpeaking = true;
-    this.speakStartedAt = now;
-    this.holdMaxUntil = now + estMs;
-    this.notifySpeaking();
-
-    const finish = () => {
-      if (this.utteranceSeq !== seq) return;
-      this.clearSafetyTimer();
-      this.isSpeaking = false;
-      this.notifySpeaking();
+  private buildCacheKey(clean: string): { cacheKey: string; selectedVoice: string; avatarStyle: SportAvatarStyle } {
+    const avatarStyle = this.avatarStyle;
+    const selectedVoice = getSelectedTtsVoice(avatarStyle);
+    return {
+      cacheKey: `${avatarStyle}:${selectedVoice}:${clean}`,
+      selectedVoice,
+      avatarStyle,
     };
-    this.safetyTimer = window.setTimeout(finish, estMs + 500);
+  }
 
-    // Fast path for rapid 1-8 rhythm beat counting
-    if (options?.skipAiTts) {
-      this.notifyStatus({ engine: 'browser' });
-      this.speakWithBrowserFallback(clean, seq, options);
-      return;
-    }
+  isCached(text: string): boolean {
+    const clean = this.cleanTextForTts(text);
+    if (!clean) return false;
+    return this.audioCache.has(this.buildCacheKey(clean).cacheKey);
+  }
 
-    const selectedVoice = getSelectedTtsVoice(this.avatarStyle);
-    const cacheKey = `${this.avatarStyle}:${selectedVoice}:${clean}`;
-    const cachedUrl = this.audioCache.get(cacheKey);
-    if (cachedUrl) {
-      this.notifyStatus({ engine: 'ai' });
-      this.playCachedBlob(cachedUrl, seq, options);
-      return;
-    }
+  private async fetchTtsBlob(
+    clean: string,
+    avatarStyle: SportAvatarStyle,
+    selectedVoice: string,
+    cacheKey: string,
+  ): Promise<{ blobUrl: string | null; code?: string; message?: string }> {
+    const cached = this.audioCache.get(cacheKey);
+    if (cached) return { blobUrl: cached };
 
-    if (!this.authTokenProvider) {
-      this.notifyStatus({
-        engine: 'browser',
-        code: 'NO_AUTH',
-        message: 'Masuk dengan akun guru untuk memakai suara AI alami.',
-      });
-      this.speakWithBrowserFallback(clean, seq, options);
-      return;
-    }
+    const existing = this.inFlightCache.get(cacheKey);
+    if (existing) return existing;
 
-    void (async () => {
+    const task = (async (): Promise<{ blobUrl: string | null; code?: string; message?: string }> => {
+      if (!this.authTokenProvider) {
+        return {
+          blobUrl: null,
+          code: 'NO_AUTH',
+          message: 'Masuk dengan akun guru untuk memakai suara AI alami.',
+        };
+      }
       try {
-        const token = await this.authTokenProvider?.();
-        if (this.utteranceSeq !== seq) return;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (token) headers.Authorization = `Bearer ${token}`;
-
-        const controller = new AbortController();
-        this.abortFetch = controller;
+        const token = await this.authTokenProvider();
+        if (!token) {
+          return {
+            blobUrl: null,
+            code: 'NO_AUTH',
+            message: 'Masuk dengan akun guru untuk memakai suara AI alami.',
+          };
+        }
         const res = await fetch('/api/tts', {
           method: 'POST',
-          headers,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
           body: JSON.stringify({
             text: clean.slice(0, 2400),
-            avatarStyle: this.avatarStyle,
+            avatarStyle,
             voice: selectedVoice,
           }),
-          signal: controller.signal,
         });
-        if (this.abortFetch === controller) this.abortFetch = null;
-        if (this.utteranceSeq !== seq) return;
-
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           audioBase64?: string;
@@ -425,16 +421,14 @@ class SportAudioEngine {
         } | null;
 
         if (!res.ok || !data?.ok || !data.audioBase64) {
-          this.notifyStatus({
-            engine: 'browser',
+          return {
+            blobUrl: null,
             code: data?.code || `HTTP_${res.status}`,
             message:
               data?.code === 'NO_GEMINI_KEY'
                 ? 'Suara AI Gemini belum aktif pada akun/server ini (sementara memakai suara browser cadangan).'
                 : data?.error || 'Suara AI sedang sibuk (sementara memakai suara browser cadangan).',
-          });
-          this.speakWithBrowserFallback(clean, seq, options);
-          return;
+          };
         }
 
         const binary = atob(data.audioBase64);
@@ -454,19 +448,121 @@ class SportAudioEngine {
           }
         }
         this.audioCache.set(cacheKey, blobUrl);
-        if (this.utteranceSeq !== seq) return;
-        this.notifyStatus({ engine: 'ai' });
-        this.playCachedBlob(blobUrl, seq, options);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (this.utteranceSeq !== seq) return;
-        this.notifyStatus({
-          engine: 'browser',
+        return { blobUrl };
+      } catch {
+        return {
+          blobUrl: null,
           code: 'NETWORK_ERROR',
           message: 'Tidak dapat terhubung ke layanan suara AI (sementara memakai suara browser cadangan).',
+        };
+      } finally {
+        this.inFlightCache.delete(cacheKey);
+      }
+    })();
+
+    this.inFlightCache.set(cacheKey, task);
+    return task;
+  }
+
+  /** Preloads TTS audio into the shared cache without interrupting active playback. */
+  async preload(text: string): Promise<boolean> {
+    const clean = this.cleanTextForTts(text);
+    if (!clean || !this.authTokenProvider) return false;
+    const { cacheKey, selectedVoice, avatarStyle } = this.buildCacheKey(clean);
+    if (this.audioCache.has(cacheKey)) return true;
+    const result = await this.fetchTtsBlob(clean, avatarStyle, selectedVoice, cacheKey);
+    return Boolean(result.blobUrl);
+  }
+
+  /** Speaks Indonesian text using the same natural Gemini AI teacher voice (/api/tts) as Slide Presenter. */
+  speak(
+    text: string,
+    options?: {
+      force?: boolean;
+      rate?: number;
+      pitch?: number;
+      syncHold?: boolean;
+      skipAiTts?: boolean;
+      onStart?: () => void;
+      onEnd?: () => void;
+    },
+  ): void {
+    const clean = this.cleanTextForTts(text);
+    if (!clean) {
+      options?.onEnd?.();
+      return;
+    }
+
+    const now = Date.now();
+    const force = options?.force ?? false;
+    if (!force && clean === this.lastSpoken && now - this.lastSpokenAt < 2500) {
+      return;
+    }
+
+    // Stop any previous audio or in-flight request cleanly
+    this.cancelActiveMedia();
+
+    this.lastSpoken = clean;
+    this.lastSpokenAt = now;
+    const seq = ++this.utteranceSeq;
+    const wantHold = Boolean(options?.syncHold);
+    const estMs = Math.min(20000, Math.max(4500, Math.round(clean.length * 105)));
+
+    this.clearSafetyTimer();
+    this.syncHoldEnabled = wantHold;
+    this.isSpeaking = true;
+    this.speakStartedAt = now;
+    this.holdMaxUntil = now + estMs;
+    this.notifySpeaking();
+
+    const finish = () => {
+      if (this.utteranceSeq !== seq) return;
+      this.clearSafetyTimer();
+      this.isSpeaking = false;
+      this.notifySpeaking();
+      options?.onEnd?.();
+    };
+    this.safetyTimer = window.setTimeout(finish, estMs + 500);
+
+    // Fast path for rapid 1-8 rhythm beat counting
+    if (options?.skipAiTts) {
+      this.notifyStatus({ engine: 'browser' });
+      this.speakWithBrowserFallback(clean, seq, options);
+      return;
+    }
+
+    const { cacheKey, selectedVoice, avatarStyle } = this.buildCacheKey(clean);
+    const cachedUrl = this.audioCache.get(cacheKey);
+    if (cachedUrl) {
+      this.notifyStatus({ engine: 'ai' });
+      this.playCachedBlob(cachedUrl, seq, options);
+      return;
+    }
+
+    if (!this.authTokenProvider) {
+      this.notifyStatus({
+        engine: 'browser',
+        code: 'NO_AUTH',
+        message: 'Masuk dengan akun guru untuk memakai suara AI alami.',
+      });
+      this.speakWithBrowserFallback(clean, seq, options);
+      return;
+    }
+
+    void (async () => {
+      const result = await this.fetchTtsBlob(clean, avatarStyle, selectedVoice, cacheKey);
+      if (this.utteranceSeq !== seq) return;
+      if (!result.blobUrl) {
+        this.notifyStatus({
+          engine: 'browser',
+          code: result.code,
+          message: result.message,
         });
         this.speakWithBrowserFallback(clean, seq, options);
+        return;
       }
+      this.notifyStatus({ engine: 'ai' });
+      this.playCachedBlob(result.blobUrl, seq, options);
     })();
   }
 

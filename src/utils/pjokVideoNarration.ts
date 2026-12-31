@@ -9,10 +9,19 @@ export interface VideoNarrationSegment {
   endPct: number;
 }
 
+export interface VideoQuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
 export interface VideoNarrationScript {
   title: string;
   source: "builtin" | "ai" | "fallback";
   segments: VideoNarrationSegment[];
+  quiz?: VideoQuizQuestion[];
   updatedAt?: string;
 }
 
@@ -114,6 +123,253 @@ export function matchPeragaLessonForVideo(
   return null;
 }
 
+const CURATED_QUIZ_BY_LESSON_ID: Record<string, VideoQuizQuestion[]> = {
+  bk_chest_pass: [
+    {
+      id: "bk_cp_1",
+      question: "Di mana posisi bola saat memulai operan dada (chest pass)?",
+      options: ["Di depan dada", "Di belakang lutut", "Di atas bahu kiri"],
+      correctIndex: 0,
+      explanation: "Betul! Pada chest pass, bola dipegang di depan dada lalu didorong lurus ke arah teman.",
+    },
+    {
+      id: "bk_cp_2",
+      question: "Bagaimana arah bola saat melakukan chest pass?",
+      options: ["Memantul tinggi ke ring", "Lurus sejajar dada teman", "Menggelinding di lantai"],
+      correctIndex: 1,
+      explanation: "Hebat! Bola didorong lurus sejajar dada agar cepat dan mudah ditangkap teman.",
+    },
+  ],
+  bk_bounce_pass: [
+    {
+      id: "bk_bp_1",
+      question: "Bagaimana cara bola sampai ke teman saat bounce pass?",
+      options: ["Dilambungkan sangat tinggi", "Dipantulkan satu kali ke lantai", "Ditendang pelan menyusur lantai"],
+      correctIndex: 1,
+      explanation: "Benar sekali! Bounce pass memantulkan bola ke lantai agar mudah melewati penjagaan lawan.",
+    },
+    {
+      id: "bk_bp_2",
+      question: "Mengapa kita perlu melangkahkan satu kaki ke depan saat mengoper?",
+      options: ["Agar keseimbangan dan dorongan lebih kuat", "Agar bola berhenti sendiri", "Supaya bisa langsung duduk"],
+      correctIndex: 0,
+      explanation: "Mantap! Melangkahkan kaki membantu dorongan bola lebih mantap dan tubuh tetap seimbang.",
+    },
+  ],
+  bk_overhead_pass: [
+    {
+      id: "bk_op_1",
+      question: "Di mana posisi awal bola saat melakukan overhead pass?",
+      options: ["Di depan perut", "Di atas kepala dengan dua tangan", "Di samping betis"],
+      correctIndex: 1,
+      explanation: "Tepat! Overhead pass dimulai dengan memegang bola di atas kepala menggunakan kedua tangan.",
+    },
+    {
+      id: "bk_op_2",
+      question: "Kapan operan atas (overhead pass) paling cocok digunakan?",
+      options: ["Saat melewati lawan yang menjaga di depan", "Saat menghentikan bola dengan kaki", "Saat melakukan guling depan"],
+      correctIndex: 0,
+      explanation: "Bagus! Operan melambung di atas kepala membantu bola melewati penjagaan lawan.",
+    },
+  ],
+  bk_dribble: [
+    {
+      id: "bk_dr_1",
+      question: "Bagian tangan mana yang dipakai untuk memantulkan bola saat menggiring (dribble)?",
+      options: ["Punggung tangan", "Jari-jari tangan dengan rileks", "Kepalan tangan yang keras"],
+      correctIndex: 1,
+      explanation: "Pintar! Gunakan jari-jari tangan secara rileks agar bola mudah dikendalikan dan tidak dipukul.",
+    },
+    {
+      id: "bk_dr_2",
+      question: "Ke mana arah pandangan yang baik saat menggiring bola basket?",
+      options: ["Menunduk terus ke sepatu", "Menutup mata", "Ke depan mengamati teman dan lapangan"],
+      correctIndex: 2,
+      explanation: "Hebat! Pandangan ke depan membantu kita melihat teman, lawan, dan arah ring dengan aman.",
+    },
+  ],
+  bk_shooting: [
+    {
+      id: "bk_sh_1",
+      question: "Bagaimana bentuk lintasan bola yang baik saat menembak ke ring?",
+      options: ["Melengkung rapi (parabola)", "Menggelinding di lantai", "Lurus ke samping lapangan"],
+      correctIndex: 0,
+      explanation: "Benar! Lintasan melengkung membantu bola lebih mudah masuk ke dalam ring basket.",
+    },
+    {
+      id: "bk_sh_2",
+      question: "Bagaimana posisi lutut sebelum mendorong bola ke arah ring?",
+      options: ["Ditekuk sedikit lalu diluruskan saat menembak", "Kaku dan disilangkan", "Berdiri dengan satu kaki diangkat tinggi"],
+      correctIndex: 0,
+      explanation: "Keren! Menekuk lalu meluruskan lutut memberi tenaga yang lembut dan seimbang saat shooting.",
+    },
+  ],
+  sb_sundulan: [
+    {
+      id: "sb_hd_1",
+      question: "Bagian kepala mana yang tepat untuk menyundul bola agar aman?",
+      options: ["Dahi", "Telinga", "Belakang kepala"],
+      correctIndex: 0,
+      explanation: "Tepat sekali! Dahi lebih kuat dan aman untuk menyundul serta mengarahkan bola.",
+    },
+    {
+      id: "sb_hd_2",
+      question: "Bagaimana kondisi mata saat bola datang untuk disundul?",
+      options: ["Dipejamkan rapat", "Tetap terbuka melihat arah bola", "Melihat ke tanah"],
+      correctIndex: 1,
+      explanation: "Bagus! Mata harus tetap terbuka agar kita tepat mengenai bola dan aman dari benturan.",
+    },
+  ],
+  sb_kontrol_bola: [
+    {
+      id: "sb_ct_1",
+      question: "Apa tujuan utama menghentikan (mengontrol) bola sepak?",
+      options: ["Menjauhkan bola ke luar lapangan", "Menguasai bola agar dekat dengan kaki", "Menjatuhkan badan ke tanah"],
+      correctIndex: 1,
+      explanation: "Betul! Mengontrol bola membuat laju bola melambat dan dekat dengan kaki sehingga siap dioper.",
+    },
+    {
+      id: "sb_ct_2",
+      question: "Apa yang dilakukan kaki saat menerima bola yang datang cepat?",
+      options: ["Ditarik sedikit ke belakang agar bola lembut", "Ditendang sekuat tenaga ke atas", "Melompat menjauhi bola"],
+      correctIndex: 0,
+      explanation: "Pintar! Menarik kaki sedikit ke belakang meredam pantulan supaya bola tidak lepas jauh.",
+    },
+  ],
+  sb_passing_dalam: [
+    {
+      id: "sb_ps_1",
+      question: "Bagian kaki mana yang dipakai untuk mengoper pendek yang akurat?",
+      options: ["Kaki bagian dalam", "Tumit belakang", "Ujung jari kaki saja"],
+      correctIndex: 0,
+      explanation: "Benar! Kaki bagian dalam memiliki bidang luas sehingga arah operan lebih akurat ke teman.",
+    },
+    {
+      id: "sb_ps_2",
+      question: "Di mana posisi kaki tumpu saat mengoper bola?",
+      options: ["Di samping bola menghadap sasaran", "Jauh di belakang bola", "Diletakkan di atas bola"],
+      correctIndex: 0,
+      explanation: "Mantap! Kaki tumpu di samping bola menjaga keseimbangan dan membantu mengarahkan operan.",
+    },
+  ],
+  sb_menendang_punggung: [
+    {
+      id: "sb_kk_1",
+      question: "Bagian kaki mana yang digunakan untuk menendang bola dengan keras ke gawang?",
+      options: ["Punggung kaki (bagian tali sepatu)", "Telapak kaki samping", "Lutut"],
+      correctIndex: 0,
+      explanation: "Tepat! Punggung kaki menghasilkan tendangan yang kuat dan terarah menuju gawang.",
+    },
+    {
+      id: "sb_kk_2",
+      question: "Ke mana arah pandangan sesaat sebelum dan saat menendang bola?",
+      options: ["Ke atas langit", "Ke arah bola", "Ke belakang gawang sendiri"],
+      correctIndex: 1,
+      explanation: "Hebat! Fokus melihat bola membuat perkenaan kaki tepat dan tendangan lebih akurat.",
+    },
+  ],
+  passing_atas: [
+    {
+      id: "vl_pa_1",
+      question: "Bagian tangan mana yang menyentuh bola saat passing atas bola voli?",
+      options: ["Telapak tangan penuh yang keras", "Ujung jari-jari tangan yang lentur", "Siku bagian luar"],
+      correctIndex: 1,
+      explanation: "Benar! Passing atas memakai jari-jari tangan di atas dahi agar pantulan bola terkendali.",
+    },
+    {
+      id: "vl_pa_2",
+      question: "Bagaimana posisi kedua kaki saat bersiap melakukan passing atas?",
+      options: ["Rapat kaku tanpa menekuk lutut", "Terbuka selebar bahu dan lutut sedikit ditekuk", "Menyilang ke belakang"],
+      correctIndex: 1,
+      explanation: "Pintar! Lutut sedikit ditekuk membantu memberi dorongan yang nyaman saat mendorong bola ke atas.",
+    },
+  ],
+  passing_bawah: [
+    {
+      id: "vl_pb_1",
+      question: "Di mana titik perkenaan bola yang benar saat passing bawah bola voli?",
+      options: ["Bagian dalam lengan bawah yang datar", "Ujung jari mengepal terpisah", "Dahi atau kepala"],
+      correctIndex: 0,
+      explanation: "Betul sekali! Bola mengenai bagian dalam lengan bawah di atas pergelangan agar arah bola stabil.",
+    },
+    {
+      id: "vl_pb_2",
+      question: "Bagaimana posisi kedua siku saat mengayun lengan pada passing bawah?",
+      options: ["Ditekuk tinggi ke belakang", "Lurus dan rapat seperti papan", "Satu di atas dan satu di bawah"],
+      correctIndex: 1,
+      explanation: "Bagus! Kedua lengan lurus dan rapat membuat pantulan bola mudah diarahkan ke depan atas.",
+    },
+  ],
+  servis_atas: [
+    {
+      id: "vl_sa_1",
+      question: "Apa langkah penting sebelum memukul bola saat servis atas?",
+      options: ["Melempar bola lurus ke atas di depan bahu pukul", "Menaruh bola di tanah", "Memegang bola sambil duduk"],
+      correctIndex: 0,
+      explanation: "Tepat! Lambungan bola yang tenang dan lurus memudahkan tangan memukul bola melewati net.",
+    },
+    {
+      id: "vl_sa_2",
+      question: "Di mana posisi tangan yang memukul bola saat melakukan servis atas?",
+      options: ["Di bawah lutut", "Di atas kepala dengan lengan terayun ke depan", "Di belakang pinggang"],
+      correctIndex: 1,
+      explanation: "Hebat! Tangan pemukul diayunkan dari atas ke depan agar bola meluncur melewati net dengan terarah.",
+    },
+  ],
+  servis_bawah: [
+    {
+      id: "vl_sb_1",
+      question: "Ke mana arah ayunan tangan pemukul saat servis bawah bola voli?",
+      options: ["Dari belakang bawah ke depan atas", "Dari atas kepala ke lantai", "Ke samping kiri saja"],
+      correctIndex: 0,
+      explanation: "Benar! Ayunan dari bawah ke depan atas mengangkat bola melewati net secara aman dan rapi.",
+    },
+    {
+      id: "vl_sb_2",
+      question: "Bagaimana cara melepas bola dengan tangan kiri sebelum dipukul (untuk tangan kanan)?",
+      options: ["Dilambungkan rendah dan tenang", "Dilempar sangat jauh ke belakang", "Ditekan ke lantai"],
+      correctIndex: 0,
+      explanation: "Bagus sekali! Lambungan rendah yang tenang membuat pukulan servis bawah lebih tepat sasaran.",
+    },
+  ],
+};
+
+function buildQuizFromLesson(lesson: PeragaTechniqueLesson): VideoQuizQuestion[] {
+  const curated = CURATED_QUIZ_BY_LESSON_ID[lesson.id];
+  if (curated && curated.length > 0) return curated;
+
+  const awal = lesson.slides.find((s) => s.stepNumber === 1);
+  const kontak = lesson.slides.find((s) => s.stepNumber === 2);
+  const correctCue = (kontak?.bullets[0] || awal?.bullets[0] || "Menjaga keseimbangan tubuh")
+    .replace(/\(tanda kuning\)/gi, "")
+    .trim();
+
+  return [
+    {
+      id: `${lesson.id}_q1`,
+      question: `Apa hal penting yang perlu diperhatikan saat melakukan ${lesson.shortLabel}?`,
+      options: [
+        correctCue,
+        "Melakukan gerakan terburu-buru tanpa melihat arah",
+        "Menutup mata selama gerakan berlangsung",
+      ],
+      correctIndex: 0,
+      explanation: `Benar! Saat melakukan ${lesson.shortLabel}, ingat: ${correctCue}.`,
+    },
+    {
+      id: `${lesson.id}_q2`,
+      question: `Mengapa kita perlu menjaga sikap akhir setelah melakukan ${lesson.shortLabel}?`,
+      options: [
+        "Agar tetap seimbang dan siap ke gerakan berikutnya",
+        "Supaya gerakan cepat selesai tanpa kontrol",
+        "Agar tidak perlu memperhatikan keselamatan",
+      ],
+      correctIndex: 0,
+      explanation: "Pintar! Sikap akhir yang seimbang membuat tubuh aman dan siap melanjutkan permainan.",
+    },
+  ];
+}
+
 function buildScriptFromLesson(
   title: string,
   lesson: PeragaTechniqueLesson
@@ -161,6 +417,7 @@ function buildScriptFromLesson(
       { id: "inti", label: "Gerak Inti", text: kontakText, startPct: 50, endPct: 78 },
       { id: "akhir", label: "Sikap Akhir", text: akhirText, startPct: 78, endPct: 100 },
     ],
+    quiz: buildQuizFromLesson(lesson),
   };
 }
 
@@ -199,6 +456,30 @@ export function buildBuiltinVideoNarration(
         text: `Jaga keseimbangan di akhir gerakan lalu kembali ke posisi siap. Klik tombol Baca Video AI jika ingin narasi otomatis yang membaca gambar video ini lebih detail.`,
         startPct: 70,
         endPct: 100,
+      },
+    ],
+    quiz: [
+      {
+        id: "fb_q1",
+        question: `Apa yang harus dijaga saat mempraktikkan ${title}?`,
+        options: [
+          "Keseimbangan dan koordinasi tubuh",
+          "Melakukan secepat mungkin tanpa melihat sekitar",
+          "Berlari bebas tanpa mengikuti arahan guru",
+        ],
+        correctIndex: 0,
+        explanation: `Benar! Saat berlatih ${title}, jaga keseimbangan dan koordinasi tubuh agar aman dan rapi.`,
+      },
+      {
+        id: "fb_q2",
+        question: "Apa yang sebaiknya dilakukan di akhir setiap gerakan?",
+        options: [
+          "Langsung meninggalkan lapangan",
+          "Kembali ke sikap siap dengan tubuh seimbang",
+          "Menutup mata sambil bergerak",
+        ],
+        correctIndex: 1,
+        explanation: "Hebat! Kembali ke sikap siap membantu kita menjaga keseimbangan dan keselamatan.",
       },
     ],
   };

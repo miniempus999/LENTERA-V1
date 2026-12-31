@@ -822,6 +822,79 @@ export default function App() {
     };
   }, [googleUser, localToken, accessToken, section, cbtSettings, getAuthToken]);
 
+  // Live online/offline presence heartbeat (30s interval while tab is open, even when idle)
+  const latestAuthTokenRef = useRef<string>("");
+  useEffect(() => {
+    if (!googleUser) {
+      latestAuthTokenRef.current = "";
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const sendHeartbeat = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const token = await getAuthToken();
+        if (!token || cancelled) return;
+        latestAuthTokenRef.current = token;
+        await fetch("/api/presence/heartbeat", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: "{}",
+        });
+      } catch {
+        // Silent retry on next interval
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const sendOfflineBeacon = () => {
+      const token = latestAuthTokenRef.current;
+      if (!token) return;
+      try {
+        void fetch("/api/presence/offline", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: "{}",
+          keepalive: true,
+        });
+      } catch {
+        // Ignore unload errors
+      }
+    };
+
+    void sendHeartbeat();
+    const timer = window.setInterval(() => {
+      void sendHeartbeat();
+    }, 30_000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void sendHeartbeat();
+      }
+    };
+
+    window.addEventListener("pagehide", sendOfflineBeacon);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", sendOfflineBeacon);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [googleUser, localToken, getAuthToken]);
+
   // One-time silent sync of Layer 1 school identity & Layer 2 teacher profile on login (fills blank fields only)
   const identitySyncedUidRef = useRef<string>("");
   useEffect(() => {
@@ -957,6 +1030,24 @@ export default function App() {
 
   const handleSignOut = async () => {
     abortRef.current?.abort();
+    try {
+      const token = latestAuthTokenRef.current || (await getAuthToken());
+      if (token) {
+        await fetch("/api/presence/offline", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: "{}",
+          keepalive: true,
+          signal: AbortSignal.timeout(2500),
+        });
+      }
+    } catch {
+      // Never block sign-out if presence update fails
+    }
+    latestAuthTokenRef.current = "";
     await logoutLocalSession(localToken);
     await signOutGoogle().catch(() => {});
     setAccessToken("");

@@ -109,6 +109,11 @@ const CBT_SETTINGS_FILE = path.join(DATA_DIR, "cbt_settings.json");
 const CBT_PACKETS_FILE = path.join(DATA_DIR, "cbt_packets.json");
 const CBT_LIVE_FILE = path.join(DATA_DIR, "cbt_live.json");
 const CUSTOM_MODELS_FILE = path.join(DATA_DIR, "custom_models.json");
+const PJOK_VIDEO_NARRATIONS_FILE = path.join(DATA_DIR, "pjok_video_narrations.json");
+const USER_PRESENCE_FILE = path.join(DATA_DIR, "user_presence.json");
+const PRESENCE_ONLINE_TTL_MS = 90_000;
+const PRESENCE_PERSIST_THROTTLE_MS = 20_000;
+const PRESENCE_MAX_ENTRIES = 500;
 const BRAND_SETTINGS_FILE = path.join(DATA_DIR, "brand_settings.json");
 const BRAND_LOADING_SETTINGS_FILE = path.join(DATA_DIR, "brand_loading_settings.json");
 const DEFAULT_BRAND_LOGO_URL = "/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png";
@@ -258,13 +263,34 @@ const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || "";
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
 
-function parseSchoolKeyMap(rawEnv: string | undefined): Map<string, string> {
+type SchoolKeyEnvStatus = "empty" | "ok" | "invalid_json";
+
+function parseSchoolKeyMapDetailed(rawEnv: string | undefined): {
+  map: Map<string, string>;
+  status: SchoolKeyEnvStatus;
+} {
   const map = new Map<string, string>();
-  const trimmed = (rawEnv || "").trim();
-  if (!trimmed) return map;
+  let trimmed = (rawEnv || "").trim();
+  if (!trimmed) return { map, status: "empty" };
+
+  // Tolerate accidental outer single/double quotes pasted in Secrets UI
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  // Normalize smart/curly quotes and accidental trailing comma before closing brace
+  const normalized = trimmed
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/,\s*}/g, "}");
+
   try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return map;
+    const parsed = JSON.parse(normalized) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { map, status: "invalid_json" };
+    }
     for (const [k, v] of Object.entries(parsed)) {
       const cleanId = k.trim().toLowerCase();
       const cleanKey = typeof v === "string" ? v.trim() : "";
@@ -272,14 +298,19 @@ function parseSchoolKeyMap(rawEnv: string | undefined): Map<string, string> {
         map.set(cleanId, cleanKey);
       }
     }
+    return { map, status: "ok" };
   } catch {
     console.warn("Invalid JSON in school AI key environment map.");
+    return { map, status: "invalid_json" };
   }
-  return map;
 }
 
-const SCHOOL_GEMINI_KEYS = parseSchoolKeyMap(process.env.SCHOOL_GEMINI_KEYS_JSON);
-const SCHOOL_GROQ_KEYS = parseSchoolKeyMap(process.env.SCHOOL_GROQ_KEYS_JSON);
+const SCHOOL_GEMINI_KEYS_RESULT = parseSchoolKeyMapDetailed(process.env.SCHOOL_GEMINI_KEYS_JSON);
+const SCHOOL_GROQ_KEYS_RESULT = parseSchoolKeyMapDetailed(process.env.SCHOOL_GROQ_KEYS_JSON);
+const SCHOOL_GEMINI_KEYS = SCHOOL_GEMINI_KEYS_RESULT.map;
+const SCHOOL_GROQ_KEYS = SCHOOL_GROQ_KEYS_RESULT.map;
+const SCHOOL_GEMINI_KEYS_STATUS = SCHOOL_GEMINI_KEYS_RESULT.status;
+const SCHOOL_GROQ_KEYS_STATUS = SCHOOL_GROQ_KEYS_RESULT.status;
 
 const ai = GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -2740,6 +2771,29 @@ app.get("/api/admin/schools", requireAdminOrSuperAdmin, (req, res) => {
   res.json({ ok: true, schools: all.map(sanitizeSchool) });
 });
 
+// Admin / SuperAdmin: Boolean-only status of server-side school AI keys (never returns key values)
+app.get("/api/admin/schools/key-status", requireAdminOrSuperAdmin, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  if (authUser.role === "admin_sekolah") {
+    const ownId = (authUser.schoolId || "").trim().toLowerCase();
+    res.json({
+      ok: true,
+      geminiEnvStatus: SCHOOL_GEMINI_KEYS_STATUS,
+      groqEnvStatus: SCHOOL_GROQ_KEYS_STATUS,
+      geminiSchoolIds: ownId && SCHOOL_GEMINI_KEYS.has(ownId) ? [ownId] : [],
+      groqSchoolIds: ownId && SCHOOL_GROQ_KEYS.has(ownId) ? [ownId] : [],
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    geminiEnvStatus: SCHOOL_GEMINI_KEYS_STATUS,
+    groqEnvStatus: SCHOOL_GROQ_KEYS_STATUS,
+    geminiSchoolIds: Array.from(SCHOOL_GEMINI_KEYS.keys()),
+    groqSchoolIds: Array.from(SCHOOL_GROQ_KEYS.keys()),
+  });
+});
+
 // SuperAdmin: Create or update school record (AI keys stay strictly in server Secrets / env)
 app.post("/api/admin/schools", requireSuperAdmin, (req, res) => {
   const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
@@ -5068,6 +5122,289 @@ const ALLOWED_VIDEO_NARRATION_CABORS = new Set([
 const ALLOWED_FRAME_MIMES = new Set(["image/jpeg", "image/webp", "image/png"]);
 const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
 
+interface SharedVideoNarrationRecord {
+  videoKey: string;
+  cabor: string;
+  title: string;
+  fileName: string;
+  source: "ai" | "manual";
+  segments: Array<{
+    id: string;
+    label: string;
+    text: string;
+    startPct: number;
+    endPct: number;
+  }>;
+  quiz: Array<{
+    id: string;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+function makePjokVideoKey(cabor: string, fileName: string, title: string): string {
+  const normalized = `${cabor.toLowerCase().trim()}:${(fileName || title).toLowerCase().trim()}`;
+  const hash = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 32);
+  return `v_${hash}`;
+}
+
+function toFirestoreValue(val: unknown): Record<string, unknown> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+  }
+  if (typeof val === "object") {
+    const fields: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if ("stringValue" in obj) return obj.stringValue;
+  if ("integerValue" in obj) return Number(obj.integerValue);
+  if ("doubleValue" in obj) return Number(obj.doubleValue);
+  if ("booleanValue" in obj) return Boolean(obj.booleanValue);
+  if ("timestampValue" in obj) return obj.timestampValue;
+  if ("nullValue" in obj) return null;
+  if ("arrayValue" in obj) {
+    const arr = (obj.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map((v) => fromFirestoreValue(v)) : [];
+  }
+  if ("mapValue" in obj) {
+    const fields = (obj.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function sanitizeStoredSharedNarration(raw: unknown): SharedVideoNarrationRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const videoKey = String(obj.videoKey || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(videoKey)) return null;
+  const segments = Array.isArray(obj.segments)
+    ? obj.segments
+        .slice(0, 5)
+        .map((s, i) => {
+          const item = (s || {}) as Record<string, unknown>;
+          return {
+            id: String(item.id || `ai_${i}`).slice(0, 40),
+            label: String(item.label || `Tahap ${i + 1}`).slice(0, 40),
+            text: String(item.text || "").slice(0, 600),
+            startPct: Number.isFinite(Number(item.startPct)) ? Number(item.startPct) : 0,
+            endPct: Number.isFinite(Number(item.endPct)) ? Number(item.endPct) : 100,
+          };
+        })
+        .filter((s) => s.text.length >= 12)
+    : [];
+  if (segments.length < 2) return null;
+
+  const quiz = Array.isArray(obj.quiz)
+    ? obj.quiz
+        .slice(0, 3)
+        .map((q, i) => {
+          const item = (q || {}) as Record<string, unknown>;
+          const options = Array.isArray(item.options)
+            ? item.options.slice(0, 3).map((o) => String(o || "").slice(0, 120)).filter(Boolean)
+            : [];
+          const ci = Math.round(Number(item.correctIndex));
+          return {
+            id: String(item.id || `ai_q_${i}`).slice(0, 40),
+            question: String(item.question || "").slice(0, 260),
+            options,
+            correctIndex: Number.isFinite(ci) && ci >= 0 && ci < options.length ? ci : 0,
+            explanation: String(item.explanation || "").slice(0, 260),
+          };
+        })
+        .filter((q) => q.question.length >= 8 && q.options.length === 3)
+    : [];
+
+  return {
+    videoKey,
+    cabor: String(obj.cabor || "pjok").slice(0, 40),
+    title: String(obj.title || "").slice(0, 180),
+    fileName: String(obj.fileName || "").slice(0, 180),
+    source: obj.source === "manual" ? "manual" : "ai",
+    segments,
+    quiz,
+    updatedAt: String(obj.updatedAt || new Date().toISOString()),
+    updatedBy: String(obj.updatedBy || "").slice(0, 128),
+  };
+}
+
+function loadSharedNarrationsLocal(): SharedVideoNarrationRecord[] {
+  return loadJsonArray<SharedVideoNarrationRecord>(PJOK_VIDEO_NARRATIONS_FILE);
+}
+
+function saveSharedNarrationLocal(record: SharedVideoNarrationRecord): void {
+  const list = loadSharedNarrationsLocal();
+  const idx = list.findIndex((item) => item.videoKey === record.videoKey);
+  if (idx >= 0) {
+    list[idx] = record;
+  } else {
+    list.push(record);
+  }
+  saveJsonArray(PJOK_VIDEO_NARRATIONS_FILE, list.slice(-200));
+}
+
+async function readSharedNarration(
+  videoKey: string,
+  authUser?: VerifiedUser
+): Promise<SharedVideoNarrationRecord | null> {
+  // Prefer Firestore if configured and caller has a Firebase ID token (zero IAM)
+  if (FIREBASE_PROJECT_ID && FIRESTORE_DATABASE_ID && authUser?.idToken) {
+    try {
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(
+        FIRESTORE_DATABASE_ID
+      )}/documents/pjok_video_narrations/${encodeURIComponent(videoKey)}`;
+      const fsRes = await fetch(docUrl, {
+        headers: { Authorization: `Bearer ${authUser.idToken}` },
+      });
+      if (fsRes.ok) {
+        const docData = (await fsRes.json()) as { fields?: Record<string, unknown> };
+        const plain: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(docData.fields || {})) {
+          plain[k] = fromFirestoreValue(v);
+        }
+        const parsed = sanitizeStoredSharedNarration(plain);
+        if (parsed) {
+          saveSharedNarrationLocal(parsed);
+          return parsed;
+        }
+      }
+    } catch {
+      // Gracefully fall back to shared server store
+    }
+  }
+
+  const localHit = loadSharedNarrationsLocal().find((item) => item.videoKey === videoKey);
+  return localHit ? sanitizeStoredSharedNarration(localHit) : null;
+}
+
+async function writeSharedNarration(
+  record: SharedVideoNarrationRecord,
+  authUser?: VerifiedUser
+): Promise<{ savedToCloud: boolean }> {
+  saveSharedNarrationLocal(record);
+
+  if (!FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID || !authUser?.idToken) {
+    return { savedToCloud: false };
+  }
+
+  try {
+    const docPath = `projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIRESTORE_DATABASE_ID
+    )}/documents/pjok_video_narrations/${encodeURIComponent(record.videoKey)}`;
+    const docUrl = `https://firestore.googleapis.com/v1/${docPath}`;
+
+    const checkRes = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${authUser.idToken}` },
+    });
+    const exists = checkRes.ok;
+
+    const baseFields: Record<string, unknown> = {
+      title: toFirestoreValue(record.title),
+      fileName: toFirestoreValue(record.fileName),
+      source: toFirestoreValue(record.source),
+      segments: toFirestoreValue(record.segments),
+      quiz: toFirestoreValue(record.quiz),
+      updatedBy: toFirestoreValue(authUser.uid),
+    };
+    const fieldTransforms: Array<Record<string, string>> = [
+      { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+    ];
+    let updateMask: { fieldPaths: string[] } | undefined;
+
+    if (!exists) {
+      baseFields.videoKey = toFirestoreValue(record.videoKey);
+      baseFields.cabor = toFirestoreValue(record.cabor);
+      baseFields.createdBy = toFirestoreValue(authUser.uid);
+      fieldTransforms.push({ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" });
+    } else {
+      updateMask = {
+        fieldPaths: ["title", "fileName", "source", "segments", "quiz", "updatedBy"],
+      };
+    }
+
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents:commit`;
+    const commitRes = await fetch(commitUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authUser.idToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docPath,
+              fields: baseFields,
+            },
+            ...(updateMask ? { updateMask } : {}),
+            updateTransforms: fieldTransforms,
+          },
+        ],
+      }),
+    });
+
+    return { savedToCloud: commitRes.ok };
+  } catch {
+    return { savedToCloud: false };
+  }
+}
+
+app.get("/api/pjok/video-narration", requireAuthorizedUser, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  const title = String(req.query?.title || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const fileName = String(req.query?.fileName || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const rawCabor = String(req.query?.cabor || "pjok").trim().toLowerCase();
+  const cabor = ALLOWED_VIDEO_NARRATION_CABORS.has(rawCabor) ? rawCabor : "pjok";
+
+  if (!title && !fileName) {
+    res.json({ ok: true, found: false });
+    return;
+  }
+
+  const videoKey = makePjokVideoKey(cabor, fileName, title);
+  const record = await readSharedNarration(videoKey, authUser);
+  if (!record) {
+    res.json({ ok: true, found: false, videoKey });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    found: true,
+    videoKey,
+    narration: record,
+  });
+});
+
 app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
   const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
   const title = String(req.body?.title || "")
@@ -5128,6 +5465,7 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
       : "Tidak ada cuplikan gambar yang bisa diambil, jadi susun narasi teknik yang akurat berdasarkan judul dan cabang olahraganya.",
     "Buat tepat 4 segmen narasi suara guru PJOK SD dalam Bahasa Indonesia yang ramah, semangat, singkat, jelas, dan mudah diikuti siswa (masing-masing 2-3 kalimat pendek, tanpa markdown/emoji/simbol aneh).",
     "Bagi waktu startPct dan endPct secara berurutan dari 0 sampai 100 (misalnya 0-22, 22-50, 50-78, 78-100).",
+    "Buat juga tepat 2 pertanyaan kuis pemahaman singkat khusus siswa SD (Bahasa Indonesia sederhana) dengan 3 pilihan jawaban singkat (options) dan 1 kalimat penjelasan ramah (explanation) serta correctIndex (0, 1, atau 2).",
   ].join("\n");
 
   const inputBlocks: Array<
@@ -5156,8 +5494,25 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
           required: ["label", "text", "startPct", "endPct"],
         },
       },
+      quiz: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            question: { type: "string", description: "Pertanyaan singkat dan jelas untuk siswa SD." },
+            options: {
+              type: "array",
+              items: { type: "string" },
+              description: "Tepat 3 pilihan jawaban singkat.",
+            },
+            correctIndex: { type: "number", description: "Indeks jawaban benar: 0, 1, atau 2." },
+            explanation: { type: "string", description: "1 kalimat penjelasan singkat dan ramah untuk siswa SD." },
+          },
+          required: ["question", "options", "correctIndex", "explanation"],
+        },
+      },
     },
-    required: ["segments"],
+    required: ["segments", "quiz"],
   };
 
   const modelsToTry = ["gemini-helium", "gemini-3.5-flash-lite"];
@@ -5186,6 +5541,12 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
           text?: unknown;
           startPct?: unknown;
           endPct?: unknown;
+        }>;
+        quiz?: Array<{
+          question?: unknown;
+          options?: unknown;
+          correctIndex?: unknown;
+          explanation?: unknown;
         }>;
       };
       const rawSegs = Array.isArray(parsed?.segments) ? parsed.segments : [];
@@ -5219,6 +5580,45 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
         })
         .filter((s) => s.text.length >= 12);
 
+      const rawQuiz = Array.isArray(parsed?.quiz) ? parsed.quiz : [];
+      const cleanedQuiz = rawQuiz
+        .slice(0, 3)
+        .map((q, i) => {
+          const question = String(q.question || "")
+            .replace(/[*#_`~]+/g, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 260);
+          const options = Array.isArray(q.options)
+            ? q.options
+                .slice(0, 3)
+                .map((opt) =>
+                  String(opt || "")
+                    .replace(/[*#_`~]+/g, "")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 120)
+                )
+                .filter(Boolean)
+            : [];
+          const rawIdx = Math.round(Number(q.correctIndex));
+          const correctIndex =
+            Number.isFinite(rawIdx) && rawIdx >= 0 && rawIdx < options.length ? rawIdx : 0;
+          const explanation = String(q.explanation || "")
+            .replace(/[*#_`~]+/g, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 260);
+          return {
+            id: `ai_q_${i}`,
+            question,
+            options,
+            correctIndex,
+            explanation: explanation || "Bagus! Tetap semangat belajar dan jaga keselamatan saat berlatih.",
+          };
+        })
+        .filter((q) => q.question.length >= 8 && q.options.length === 3);
+
       if (cleaned.length >= 2) {
         cleaned[0].startPct = 0;
         cleaned[cleaned.length - 1].endPct = 100;
@@ -5232,11 +5632,29 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
         }
         cleaned[cleaned.length - 1].endPct = 100;
 
+        const videoKey = makePjokVideoKey(cabor, fileName, title);
+        const sharedRecord: SharedVideoNarrationRecord = {
+          videoKey,
+          cabor,
+          title: title || fileName,
+          fileName: fileName || "",
+          source: "ai",
+          segments: cleaned,
+          quiz: cleanedQuiz,
+          updatedAt: new Date().toISOString(),
+          updatedBy: authUser?.uid || "",
+        };
+        const { savedToCloud } = await writeSharedNarration(sharedRecord, authUser);
+
         res.json({
           ok: true,
           model,
+          videoKey,
+          savedShared: true,
+          savedToCloud,
           usedVisualFrames: validFrames.length > 0,
           segments: cleaned,
+          quiz: cleanedQuiz,
         });
         return;
       }
@@ -5364,6 +5782,232 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
       error: "Layanan suara AI sedang sibuk. Menggunakan suara browser cadangan.",
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// SuperAdmin Live User Presence (Online / Offline monitoring)
+// ---------------------------------------------------------------------------
+interface UserPresenceStored {
+  accountKey: string;
+  name: string;
+  role: UserRole;
+  schoolId: string;
+  schoolName: string;
+  provider: "google" | "local";
+  email: string;
+  username: string;
+  status: "online" | "offline";
+  lastSeenMs: number;
+  lastSeenAt: string;
+  lastEventAt: string;
+}
+
+let userPresenceLoaded = false;
+let lastPresenceSaveMs = 0;
+const userPresenceMap = new Map<string, UserPresenceStored>();
+
+function ensureUserPresenceLoaded(): void {
+  if (userPresenceLoaded) return;
+  userPresenceLoaded = true;
+  try {
+    if (!fs.existsSync(USER_PRESENCE_FILE)) return;
+    const raw = fs.readFileSync(USER_PRESENCE_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Partial<UserPresenceStored>;
+      const key = typeof rec.accountKey === "string" ? rec.accountKey.trim() : "";
+      if (!key) continue;
+      const role: UserRole =
+        rec.role === "superadmin" ||
+        rec.role === "admin_sekolah" ||
+        rec.role === "kepsek"
+          ? rec.role
+          : "guru";
+      const provider: "google" | "local" = rec.provider === "google" ? "google" : "local";
+      const lastSeenMs =
+        typeof rec.lastSeenMs === "number" && Number.isFinite(rec.lastSeenMs)
+          ? rec.lastSeenMs
+          : 0;
+      const lastSeenAt = typeof rec.lastSeenAt === "string" ? rec.lastSeenAt : "";
+      userPresenceMap.set(key, {
+        accountKey: key,
+        name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pengguna",
+        role,
+        schoolId: typeof rec.schoolId === "string" ? rec.schoolId.trim() : "",
+        schoolName: typeof rec.schoolName === "string" ? rec.schoolName.trim() : "",
+        provider,
+        email: typeof rec.email === "string" ? rec.email.trim() : "",
+        username: typeof rec.username === "string" ? rec.username.trim() : "",
+        status: rec.status === "online" ? "online" : "offline",
+        lastSeenMs,
+        lastSeenAt,
+        lastEventAt: typeof rec.lastEventAt === "string" ? rec.lastEventAt : lastSeenAt,
+      });
+    }
+  } catch {
+    // Start with empty presence map if file is corrupted or unreadable
+  }
+}
+
+function saveUserPresence(force = false): void {
+  const now = Date.now();
+  if (!force && now - lastPresenceSaveMs < PRESENCE_PERSIST_THROTTLE_MS) return;
+  try {
+    ensureDataDir();
+    // Keep map bounded if it ever grows too large
+    if (userPresenceMap.size > PRESENCE_MAX_ENTRIES) {
+      const sorted = Array.from(userPresenceMap.values()).sort((a, b) => b.lastSeenMs - a.lastSeenMs);
+      userPresenceMap.clear();
+      for (const item of sorted.slice(0, PRESENCE_MAX_ENTRIES)) {
+        userPresenceMap.set(item.accountKey, item);
+      }
+    }
+    const items = Array.from(userPresenceMap.values());
+    const tmpFile = `${USER_PRESENCE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
+    fs.renameSync(tmpFile, USER_PRESENCE_FILE);
+    lastPresenceSaveMs = now;
+  } catch (err) {
+    console.error("Failed to save user presence:", err instanceof Error ? err.message : err);
+  }
+}
+
+function recordUserPresenceOnline(authUser: VerifiedUser): UserPresenceStored {
+  ensureUserPresenceLoaded();
+  const key = makeAccountKey(authUser);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const existing = userPresenceMap.get(key);
+  const wasOffline = !existing || existing.status !== "online" || now - existing.lastSeenMs > PRESENCE_ONLINE_TTL_MS;
+
+  const updated: UserPresenceStored = {
+    accountKey: key,
+    name: (authUser.name || authUser.username || authUser.email || "Pengguna").trim().slice(0, 120),
+    role: authUser.role,
+    schoolId: (authUser.schoolId || "").trim().slice(0, 80),
+    schoolName: (authUser.schoolName || "").trim().slice(0, 140),
+    provider: authUser.provider,
+    email: (authUser.email || "").trim().slice(0, 160),
+    username: (authUser.username || "").trim().slice(0, 60),
+    status: "online",
+    lastSeenMs: now,
+    lastSeenAt: nowIso,
+    lastEventAt: wasOffline ? nowIso : existing?.lastEventAt || nowIso,
+  };
+  userPresenceMap.set(key, updated);
+  saveUserPresence(wasOffline);
+  return updated;
+}
+
+function recordUserPresenceOffline(authUser: VerifiedUser): void {
+  ensureUserPresenceLoaded();
+  const key = makeAccountKey(authUser);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const existing = userPresenceMap.get(key);
+  const updated: UserPresenceStored = {
+    accountKey: key,
+    name: (authUser.name || existing?.name || authUser.username || authUser.email || "Pengguna").trim().slice(0, 120),
+    role: authUser.role,
+    schoolId: (authUser.schoolId || existing?.schoolId || "").trim().slice(0, 80),
+    schoolName: (authUser.schoolName || existing?.schoolName || "").trim().slice(0, 140),
+    provider: authUser.provider,
+    email: (authUser.email || existing?.email || "").trim().slice(0, 160),
+    username: (authUser.username || existing?.username || "").trim().slice(0, 60),
+    status: "offline",
+    lastSeenMs: now,
+    lastSeenAt: nowIso,
+    lastEventAt: nowIso,
+  };
+  userPresenceMap.set(key, updated);
+  saveUserPresence(true);
+}
+
+app.post("/api/presence/heartbeat", requireAuthorizedUser, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  if (!authUser) {
+    res.status(401).json({ ok: false, error: "Sesi tidak valid." });
+    return;
+  }
+  const rec = recordUserPresenceOnline(authUser);
+  res.json({
+    ok: true,
+    serverTime: rec.lastSeenMs,
+    onlineTtlMs: PRESENCE_ONLINE_TTL_MS,
+  });
+});
+
+app.post("/api/presence/offline", async (req, res) => {
+  try {
+    let targetReq = req;
+    const authHeader = req.headers.authorization || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      const bodyToken =
+        typeof req.body?.token === "string" ? req.body.token.trim() : "";
+      if (!bodyToken || bodyToken.length > 4096) {
+        res.status(401).json({ ok: false, error: "Sesi login tidak valid." });
+        return;
+      }
+      targetReq = {
+        headers: {
+          ...req.headers,
+          authorization: `Bearer ${bodyToken}`,
+        },
+      } as express.Request;
+    }
+
+    const result = await verifyAuthorizedUser(targetReq);
+    if (!result.ok || !result.user) {
+      res.status(result.status || 401).json({
+        ok: false,
+        error: result.error || "Akses ditolak.",
+      });
+      return;
+    }
+
+    recordUserPresenceOffline(result.user);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ ok: false, error: "Gagal mencatat status offline." });
+  }
+});
+
+app.get("/api/admin/presence", requireSuperAdmin, (_req, res) => {
+  ensureUserPresenceLoaded();
+  const now = Date.now();
+  const users = Array.from(userPresenceMap.values()).map((rec) => {
+    const isOnline =
+      rec.status === "online" &&
+      rec.lastSeenMs > 0 &&
+      now - rec.lastSeenMs <= PRESENCE_ONLINE_TTL_MS;
+    return {
+      ...rec,
+      isOnline,
+      idleMs: rec.lastSeenMs > 0 ? Math.max(0, now - rec.lastSeenMs) : null,
+    };
+  });
+
+  users.sort((a, b) => {
+    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+    return b.lastSeenMs - a.lastSeenMs;
+  });
+
+  const onlineCount = users.reduce((acc, u) => acc + (u.isOnline ? 1 : 0), 0);
+  const totalCount = users.length;
+
+  res.json({
+    ok: true,
+    serverTime: now,
+    onlineTtlMs: PRESENCE_ONLINE_TTL_MS,
+    summary: {
+      onlineCount,
+      offlineCount: totalCount - onlineCount,
+      totalCount,
+    },
+    users,
+  });
 });
 
 async function startServer() {

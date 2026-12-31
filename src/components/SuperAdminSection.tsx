@@ -18,6 +18,7 @@ import {
   UserCheck,
   UserPlus,
   UserX,
+  Wifi,
 } from "lucide-react";
 import {
   AllowedUserRecord,
@@ -62,6 +63,7 @@ import {
 } from "../utils/firebaseStaff";
 import { copyTextSafe, safeHttpsUrl } from "../utils/sanitize";
 import { LenteraBrand } from "./LenteraBrand";
+import { PresenceStatusBadge } from "./PresenceStatusBadge";
 import {
   ALLOWED_BRAND_LOGO_MIMES,
   ALLOWED_LOADING_VIDEO_MIMES,
@@ -101,6 +103,60 @@ function roleColor(role: UserRole): string {
   return "text-sky-brand";
 }
 
+interface PresenceUserItem {
+  accountKey: string;
+  name: string;
+  role: UserRole;
+  schoolId: string;
+  schoolName: string;
+  provider: "google" | "local";
+  email: string;
+  username: string;
+  status: "online" | "offline";
+  isOnline: boolean;
+  lastSeenMs: number;
+  lastSeenAt: string;
+  lastEventAt: string;
+  idleMs: number | null;
+}
+
+interface PresenceSummary {
+  onlineCount: number;
+  offlineCount: number;
+  totalCount: number;
+}
+
+function formatPresenceRelative(lastSeenMs: number, nowMs: number): string {
+  if (!lastSeenMs) return "Belum ada data";
+  const diffSec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
+  if (diffSec < 15) return "baru saja";
+  if (diffSec < 60) return `${diffSec} dtk lalu`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} mnt lalu`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} jam lalu`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${diffDay} hari lalu`;
+}
+
+function formatPresenceTimestamp(iso: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  try {
+    return new Intl.DateTimeFormat("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toLocaleString("id-ID");
+  }
+}
+
 export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
   currentEmail,
   currentUsername,
@@ -128,9 +184,20 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
     uploadLoadingVideo,
     resetLoadingVideo,
   } = useBrandLogo();
-  const [activeTab, setActiveTab] = useState<"schools" | "email" | "username" | "logo">(
+  const [activeTab, setActiveTab] = useState<"schools" | "email" | "username" | "logo" | "presence">(
     isSuper ? (authProvider === "google" ? "email" : "username") : authProvider === "google" ? "email" : "username"
   );
+  const [presenceUsers, setPresenceUsers] = useState<PresenceUserItem[]>([]);
+  const [presenceSummary, setPresenceSummary] = useState<PresenceSummary>({
+    onlineCount: 0,
+    offlineCount: 0,
+    totalCount: 0,
+  });
+  const [presenceServerTime, setPresenceServerTime] = useState<number>(Date.now());
+  const [loadingPresence, setLoadingPresence] = useState(false);
+  const [presenceError, setPresenceError] = useState("");
+  const [presenceFilter, setPresenceFilter] = useState<"all" | "online" | "offline">("all");
+  const [presenceSearch, setPresenceSearch] = useState("");
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [resettingLogo, setResettingLogo] = useState(false);
   const [confirmResetLogo, setConfirmResetLogo] = useState(false);
@@ -145,6 +212,8 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
   const [schools, setSchools] = useState<SchoolRecord[]>([]);
   const [loadingSchools, setLoadingSchools] = useState(true);
   const [schoolLoadError, setSchoolLoadError] = useState("");
+  const [schoolKeyStatusWarning, setSchoolKeyStatusWarning] = useState("");
+  const [schoolKeyCheckDone, setSchoolKeyCheckDone] = useState(false);
   const [schoolIdInput, setSchoolIdInput] = useState("");
   const [schoolNameInput, setSchoolNameInput] = useState("");
   const [editingSchoolId, setEditingSchoolId] = useState<string | null>(null);
@@ -206,18 +275,70 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
   const loadSchoolsData = useCallback(async () => {
     setLoadingSchools(true);
     setSchoolLoadError("");
+    setSchoolKeyStatusWarning("");
+    setSchoolKeyCheckDone(false);
     try {
+      const token = await getAuthToken();
       if (authProvider === "google") {
         const list = await listSchoolsFirestore(isSuper ? undefined : ownSchoolId);
-        setSchools(list);
+        let geminiSet = new Set<string>();
+        let groqSet = new Set<string>();
+        let statusFetched = false;
+        if (token) {
+          try {
+            const ksRes = await fetch("/api/admin/schools/key-status", {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (ksRes.ok) {
+              const ksData = (await ksRes.json()) as {
+                ok?: boolean;
+                geminiEnvStatus?: "empty" | "ok" | "invalid_json";
+                groqEnvStatus?: "empty" | "ok" | "invalid_json";
+                geminiSchoolIds?: string[];
+                groqSchoolIds?: string[];
+              };
+              if (ksData.ok) {
+                statusFetched = true;
+                if (Array.isArray(ksData.geminiSchoolIds)) {
+                  geminiSet = new Set(ksData.geminiSchoolIds.map((s) => s.trim().toLowerCase()));
+                }
+                if (Array.isArray(ksData.groqSchoolIds)) {
+                  groqSet = new Set(ksData.groqSchoolIds.map((s) => s.trim().toLowerCase()));
+                }
+                if (ksData.geminiEnvStatus === "invalid_json") {
+                  setSchoolKeyStatusWarning(
+                    "Format JSON pada Secret SCHOOL_GEMINI_KEYS_JSON tidak valid. Pastikan memakai tanda kutip ganda, contoh: {\"sdn-sukomoro-02\":\"API_KEY\"}."
+                  );
+                } else if (ksData.groqEnvStatus === "invalid_json") {
+                  setSchoolKeyStatusWarning(
+                    "Format JSON pada Secret SCHOOL_GROQ_KEYS_JSON tidak valid. Pastikan memakai tanda kutip ganda."
+                  );
+                }
+              }
+            }
+          } catch {
+            // Keep Firestore school list even if status check fails temporarily
+          }
+        }
+        setSchoolKeyCheckDone(statusFetched);
+        setSchools(
+          list.map((s) => {
+            const id = s.schoolId.trim().toLowerCase();
+            return {
+              ...s,
+              hasCustomGeminiKey: geminiSet.has(id),
+              hasCustomGroqKey: groqSet.has(id),
+            };
+          })
+        );
         return;
       }
-      const token = await getAuthToken();
       if (!token) {
         setSchoolLoadError("Sesi login berakhir. Silakan masuk ulang.");
         return;
       }
       const list = await listSchools(token);
+      setSchoolKeyCheckDone(true);
       setSchools(list);
     } catch (err) {
       const raw = err instanceof Error ? err.message : "Gagal memuat daftar sekolah.";
@@ -276,11 +397,89 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
     }
   }, [authProvider, isSuper, ownSchoolId, getAuthToken]);
 
+  const loadPresence = useCallback(
+    async (silent = false) => {
+      if (!isSuper) return;
+      if (!silent) setLoadingPresence(true);
+      setPresenceError("");
+      try {
+        const token = await getAuthToken();
+        if (!token) {
+          setPresenceError("Sesi login berakhir. Silakan masuk ulang.");
+          return;
+        }
+        const res = await fetch("/api/admin/presence", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          serverTime?: number;
+          summary?: PresenceSummary;
+          users?: PresenceUserItem[];
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Gagal memuat status online pengguna.");
+        }
+        setPresenceUsers(Array.isArray(data.users) ? data.users : []);
+        setPresenceSummary(
+          data.summary || {
+            onlineCount: 0,
+            offlineCount: 0,
+            totalCount: 0,
+          }
+        );
+        if (typeof data.serverTime === "number") {
+          setPresenceServerTime(data.serverTime);
+        } else {
+          setPresenceServerTime(Date.now());
+        }
+      } catch (err) {
+        if (!silent) {
+          setPresenceError(
+            err instanceof Error ? err.message : "Gagal memuat status online pengguna."
+          );
+        }
+      } finally {
+        if (!silent) setLoadingPresence(false);
+      }
+    },
+    [isSuper, getAuthToken]
+  );
+
   useEffect(() => {
     void loadSchoolsData();
     void loadEmails();
     void loadLocals();
-  }, [loadSchoolsData, loadEmails, loadLocals]);
+    if (isSuper) {
+      void loadPresence(false);
+    }
+  }, [loadSchoolsData, loadEmails, loadLocals, isSuper, loadPresence]);
+
+  useEffect(() => {
+    if (!isSuper || activeTab !== "presence") return;
+    void loadPresence(true);
+    const timer = window.setInterval(() => {
+      void loadPresence(true);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [isSuper, activeTab, loadPresence]);
+
+  const filteredPresenceUsers = useMemo(() => {
+    const q = presenceSearch.trim().toLowerCase();
+    return presenceUsers.filter((u) => {
+      if (presenceFilter === "online" && !u.isOnline) return false;
+      if (presenceFilter === "offline" && u.isOnline) return false;
+      if (!q) return true;
+      return (
+        (u.schoolName || "").toLowerCase().includes(q) ||
+        (u.name || "").toLowerCase().includes(q) ||
+        (u.email || "").toLowerCase().includes(q) ||
+        (u.username || "").toLowerCase().includes(q) ||
+        roleLabel(u.role).toLowerCase().includes(q)
+      );
+    });
+  }, [presenceUsers, presenceFilter, presenceSearch]);
 
   // --- School handlers (SuperAdmin only) ---
   const resetSchoolForm = () => {
@@ -804,6 +1003,31 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
         {isSuper && (
           <button
             type="button"
+            onClick={() => setActiveTab("presence")}
+            className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap ${
+              activeTab === "presence"
+                ? "bg-lime-brand text-obsidian"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <Wifi className="w-4 h-4 shrink-0" />
+            Status Online
+            <span
+              className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold leading-none ${
+                activeTab === "presence"
+                  ? "bg-obsidian/15 text-obsidian"
+                  : presenceSummary.onlineCount > 0
+                    ? "bg-[#22ff66]/15 text-[#6bff8f]"
+                    : "bg-panel-alt text-muted"
+              }`}
+            >
+              {presenceSummary.onlineCount}
+            </span>
+          </button>
+        )}
+        {isSuper && (
+          <button
+            type="button"
             onClick={() => setActiveTab("logo")}
             className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap ${
               activeTab === "logo"
@@ -912,6 +1136,11 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                 {schoolLoadError}
               </div>
             )}
+            {schoolKeyStatusWarning && (
+              <div role="alert" className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 leading-relaxed">
+                {schoolKeyStatusWarning}
+              </div>
+            )}
 
             <div className="overflow-x-auto border-t border-line pt-2">
               <table className="w-full text-sm border-collapse">
@@ -944,11 +1173,24 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                         <td className="py-3 pr-4">
                           <span
                             className={`text-xs font-semibold ${
-                              sch.hasCustomGeminiKey ? "text-lime-brand" : "text-muted"
+                              sch.hasCustomGeminiKey
+                                ? "text-lime-brand"
+                                : schoolKeyCheckDone
+                                  ? "text-muted"
+                                  : "text-amber-brand"
                             }`}
                           >
-                            {sch.hasCustomGeminiKey ? "Kunci Khusus Aktif" : "Default Server"}
+                            {sch.hasCustomGeminiKey
+                              ? "Kunci Khusus Aktif"
+                              : schoolKeyCheckDone
+                                ? "Default Server"
+                                : "Belum Tercek"}
                           </span>
+                          {sch.hasCustomGroqKey && (
+                            <div className="text-[11px] text-sky-brand font-medium mt-0.5">
+                              Groq Khusus Aktif
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
@@ -2149,6 +2391,191 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
               </div>
             </div>
           </section>
+        </div>
+      )}
+
+      {/* TAB: LIVE USER PRESENCE (SuperAdmin only) */}
+      {isSuper && activeTab === "presence" && (
+        <div className="space-y-5">
+          {/* Neon Router Summary Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="relative overflow-hidden rounded-2xl border border-[#22ff66]/30 bg-[#04091b] p-5 flex items-center gap-5 shadow-[0_0_24px_rgba(34,255,102,0.08)]">
+              <PresenceStatusBadge online size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#6bff8f]">
+                  Sedang Online
+                </div>
+                <div className="font-display font-extrabold text-3xl text-white mt-0.5 tabular-nums">
+                  {presenceSummary.onlineCount}
+                </div>
+                <p className="text-xs text-muted mt-1 leading-relaxed">
+                  Tetap hijau selama web terbuka (kirim sinyal tiap 30 detik meski diam).
+                </p>
+              </div>
+            </div>
+
+            <div className="relative overflow-hidden rounded-2xl border border-[#ff4444]/30 bg-[#04091b] p-5 flex items-center gap-5 shadow-[0_0_24px_rgba(255,59,59,0.08)]">
+              <PresenceStatusBadge online={false} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#ff6b6b]">
+                  Sedang Offline
+                </div>
+                <div className="font-display font-extrabold text-3xl text-white mt-0.5 tabular-nums">
+                  {presenceSummary.offlineCount}
+                </div>
+                <p className="text-xs text-muted mt-1 leading-relaxed">
+                  Berubah merah saat keluar, tutup tab, atau tidak terhubung lebih dari 90 detik.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Controls */}
+          <div className="bg-panel border border-line rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-base sm:text-lg text-white flex items-center gap-2">
+                  <Wifi className="w-5 h-5 text-[#6bff8f] shrink-0" />
+                  Pantauan Pengguna Online / Offline
+                </h2>
+                <p className="text-xs sm:text-sm text-muted mt-0.5">
+                  Diperbarui otomatis setiap 15 detik. Total tercatat:{" "}
+                  <strong className="text-ink tabular-nums">{presenceSummary.totalCount}</strong>{" "}
+                  akun.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadPresence(false)}
+                disabled={loadingPresence}
+                className="h-10 px-4 rounded-xl bg-panel-alt border border-line hover:border-lime-brand/60 text-xs sm:text-sm font-bold text-ink inline-flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingPresence ? "animate-spin" : ""}`} />
+                Segarkan
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="inline-flex p-1 rounded-xl bg-panel-alt border border-line gap-1 shrink-0">
+                {(
+                  [
+                    { id: "all", label: `Semua (${presenceSummary.totalCount})` },
+                    { id: "online", label: `Online (${presenceSummary.onlineCount})` },
+                    { id: "offline", label: `Offline (${presenceSummary.offlineCount})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPresenceFilter(item.id)}
+                    className={`h-8 px-3 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                      presenceFilter === item.id
+                        ? item.id === "online"
+                          ? "bg-[#22ff66]/20 text-[#6bff8f] ring-1 ring-[#22ff66]/40"
+                          : item.id === "offline"
+                            ? "bg-[#ff4444]/20 text-[#ff6b6b] ring-1 ring-[#ff4444]/40"
+                            : "bg-lime-brand text-obsidian"
+                        : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={presenceSearch}
+                  onChange={(e) => setPresenceSearch(e.target.value)}
+                  placeholder="Cari nama sekolah, nama admin/guru, peran, atau email/username..."
+                  className={`${inputCls} pl-10 h-10`}
+                />
+              </div>
+            </div>
+
+            {presenceError && (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs sm:text-sm text-rose-200">
+                {presenceError}
+              </div>
+            )}
+
+            {loadingPresence && presenceUsers.length === 0 ? (
+              <div className="py-12 text-center text-muted text-sm flex flex-col items-center gap-2">
+                <Loader2 className="w-6 h-6 animate-spin text-lime-brand" />
+                Memuat status pengguna...
+              </div>
+            ) : filteredPresenceUsers.length === 0 ? (
+              <div className="py-12 px-4 text-center rounded-2xl bg-[#04091b]/70 border border-line/70 space-y-2">
+                <p className="text-sm font-semibold text-white">
+                  {presenceUsers.length === 0
+                    ? "Belum ada aktivitas pengguna yang tercatat."
+                    : "Tidak ada akun yang cocok dengan filter pencarian."}
+                </p>
+                <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
+                  {presenceUsers.length === 0
+                    ? "Begitu admin sekolah, kepala sekolah, atau guru membuka web ini, nama sekolah dan status neon ONLINE/OFFLINE akan langsung muncul di sini."
+                    : "Coba ubah kata kunci pencarian atau pilih filter Semua."}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredPresenceUsers.map((u) => {
+                  const displaySchool = u.schoolName || (u.role === "superadmin" ? "Pusat SuperAdmin" : "Tanpa Sekolah");
+                  const identityText = u.provider === "google" ? u.email : u.username;
+                  return (
+                    <div
+                      key={u.accountKey}
+                      className={`rounded-2xl border bg-[#04091b] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-4 transition ${
+                        u.isOnline
+                          ? "border-[#22ff66]/30 shadow-[0_0_18px_rgba(34,255,102,0.06)]"
+                          : "border-[#ff4444]/25"
+                      }`}
+                    >
+                      <div className="flex items-center gap-4 min-w-0 flex-1">
+                        <PresenceStatusBadge online={u.isOnline} size="sm" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="font-display font-bold text-sm sm:text-base text-white truncate">
+                              {displaySchool} — {u.name}
+                            </span>
+                            <span className={`text-[11px] font-bold ${roleColor(u.role)}`}>
+                              {roleLabel(u.role)}
+                            </span>
+                            <span className="text-[11px] text-muted">
+                              · {u.provider === "google" ? "Google" : "Username"}
+                            </span>
+                          </div>
+                          {identityText && (
+                            <div className="text-xs text-muted truncate">{identityText}</div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="sm:text-right pl-16 sm:pl-0 shrink-0 space-y-0.5">
+                        <div
+                          className={`text-xs font-bold font-mono tracking-wide ${
+                            u.isOnline ? "text-[#6bff8f]" : "text-[#ff6b6b]"
+                          }`}
+                        >
+                          {u.isOnline ? "SEDANG ONLINE" : "OFFLINE"}
+                        </div>
+                        <div className="text-xs text-ink/90">
+                          {u.isOnline
+                            ? `Aktif ${formatPresenceRelative(u.lastSeenMs, presenceServerTime)}`
+                            : `Terakhir aktif ${formatPresenceRelative(u.lastSeenMs, presenceServerTime)}`}
+                        </div>
+                        <div className="text-[11px] text-muted font-mono">
+                          {formatPresenceTimestamp(u.lastSeenAt)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
