@@ -457,17 +457,107 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
   }, [loadSchoolsData, loadEmails, loadLocals, isSuper, loadPresence]);
 
   useEffect(() => {
-    if (!isSuper || activeTab !== "presence") return;
-    void loadPresence(true);
+    if (!isSuper) return;
+    if (activeTab === "presence") {
+      void loadPresence(true);
+    }
+    const intervalMs = activeTab === "presence" ? 15_000 : 30_000;
     const timer = window.setInterval(() => {
       void loadPresence(true);
-    }, 15_000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isSuper, activeTab, loadPresence]);
 
+  const allPresenceUsers = useMemo<PresenceUserItem[]>(() => {
+    const map = new Map<string, PresenceUserItem>();
+    for (const u of presenceUsers) {
+      const key = u.accountKey;
+      const schoolName =
+        u.schoolName || (u.schoolId ? schoolNameById.get(u.schoolId) || u.schoolId : "");
+      map.set(key, {
+        ...u,
+        schoolName,
+      });
+    }
+
+    if (isSuper) {
+      for (const emailRec of emailUsers) {
+        if (!emailRec.active) continue;
+        const cleanEmail = normalizeEmail(emailRec.email);
+        if (!cleanEmail) continue;
+        const key = `google:${cleanEmail}`;
+        if (map.has(key)) continue;
+        const cleanSchoolId = (emailRec.schoolId || "").trim().toLowerCase();
+        map.set(key, {
+          accountKey: key,
+          name: emailRec.nama || cleanEmail,
+          role: emailRec.role,
+          schoolId: cleanSchoolId,
+          schoolName:
+            emailRec.schoolName ||
+            (cleanSchoolId ? schoolNameById.get(cleanSchoolId) || cleanSchoolId : ""),
+          provider: "google",
+          email: cleanEmail,
+          username: "",
+          status: "offline",
+          isOnline: false,
+          lastSeenMs: 0,
+          lastSeenAt: "",
+          lastEventAt: "",
+          idleMs: null,
+        });
+      }
+
+      for (const localRec of localUsers) {
+        if (!localRec.active) continue;
+        const cleanUsername = (localRec.username || "").trim().toLowerCase();
+        if (!cleanUsername) continue;
+        const key = `local:${cleanUsername}`;
+        if (map.has(key)) continue;
+        const cleanSchoolId = (localRec.schoolId || "").trim().toLowerCase();
+        map.set(key, {
+          accountKey: key,
+          name: localRec.nama || cleanUsername,
+          role: localRec.role,
+          schoolId: cleanSchoolId,
+          schoolName:
+            localRec.schoolName ||
+            (cleanSchoolId ? schoolNameById.get(cleanSchoolId) || cleanSchoolId : ""),
+          provider: "local",
+          email: "",
+          username: cleanUsername,
+          status: "offline",
+          isOnline: false,
+          lastSeenMs: 0,
+          lastSeenAt: "",
+          lastEventAt: "",
+          idleMs: null,
+        });
+      }
+    }
+
+    const list = Array.from(map.values());
+    list.sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      if (a.lastSeenMs !== b.lastSeenMs) return b.lastSeenMs - a.lastSeenMs;
+      return (a.name || a.email || a.username).localeCompare(b.name || b.email || b.username);
+    });
+    return list;
+  }, [presenceUsers, emailUsers, localUsers, isSuper, schoolNameById]);
+
+  const effectivePresenceSummary = useMemo<PresenceSummary>(() => {
+    const onlineCount = allPresenceUsers.reduce((acc, u) => acc + (u.isOnline ? 1 : 0), 0);
+    const totalCount = allPresenceUsers.length;
+    return {
+      onlineCount,
+      offlineCount: Math.max(0, totalCount - onlineCount),
+      totalCount,
+    };
+  }, [allPresenceUsers]);
+
   const filteredPresenceUsers = useMemo(() => {
     const q = presenceSearch.trim().toLowerCase();
-    return presenceUsers.filter((u) => {
+    return allPresenceUsers.filter((u) => {
       if (presenceFilter === "online" && !u.isOnline) return false;
       if (presenceFilter === "offline" && u.isOnline) return false;
       if (!q) return true;
@@ -479,7 +569,7 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
         roleLabel(u.role).toLowerCase().includes(q)
       );
     });
-  }, [presenceUsers, presenceFilter, presenceSearch]);
+  }, [allPresenceUsers, presenceFilter, presenceSearch]);
 
   // --- School handlers (SuperAdmin only) ---
   const resetSchoolForm = () => {
@@ -1016,12 +1106,12 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
               className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold leading-none ${
                 activeTab === "presence"
                   ? "bg-obsidian/15 text-obsidian"
-                  : presenceSummary.onlineCount > 0
+                  : effectivePresenceSummary.onlineCount > 0
                     ? "bg-[#22ff66]/15 text-[#6bff8f]"
                     : "bg-panel-alt text-muted"
               }`}
             >
-              {presenceSummary.onlineCount}
+              {effectivePresenceSummary.onlineCount}
             </span>
           </button>
         )}
@@ -1477,7 +1567,7 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                 {isSuper && (
                   <div className="px-3.5 py-2.5 rounded-xl bg-amber-brand/10 border border-amber-brand/30 text-xs text-[#ffd2b0] flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      <strong className="text-white">SuperAdmin Utama:</strong>{" "}
+                      <strong className="text-white">SuperAdmin Utama (SDN SUKOMORO 1):</strong>{" "}
                       <span className="font-mono">{BOOTSTRAP_SUPER_ADMIN_EMAILS.join(" · ")}</span>{" "}
                       (selalu aktif &amp; terlindungi)
                     </span>
@@ -2406,7 +2496,7 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                   Sedang Online
                 </div>
                 <div className="font-display font-extrabold text-3xl text-white mt-0.5 tabular-nums">
-                  {presenceSummary.onlineCount}
+                  {effectivePresenceSummary.onlineCount}
                 </div>
                 <p className="text-xs text-muted mt-1 leading-relaxed">
                   Tetap hijau selama web terbuka (kirim sinyal tiap 30 detik meski diam).
@@ -2421,10 +2511,10 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                   Sedang Offline
                 </div>
                 <div className="font-display font-extrabold text-3xl text-white mt-0.5 tabular-nums">
-                  {presenceSummary.offlineCount}
+                  {effectivePresenceSummary.offlineCount}
                 </div>
                 <p className="text-xs text-muted mt-1 leading-relaxed">
-                  Berubah merah saat keluar, tutup tab, atau tidak terhubung lebih dari 90 detik.
+                  Berubah merah saat keluar, tutup tab, tidak terhubung lebih dari 90 detik, atau belum login.
                 </p>
               </div>
             </div>
@@ -2439,14 +2529,18 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                   Pantauan Pengguna Online / Offline
                 </h2>
                 <p className="text-xs sm:text-sm text-muted mt-0.5">
-                  Diperbarui otomatis setiap 15 detik. Total tercatat:{" "}
-                  <strong className="text-ink tabular-nums">{presenceSummary.totalCount}</strong>{" "}
+                  Diperbarui otomatis setiap 15 detik (mencakup semua akun buatan SuperAdmin &amp; Admin Sekolah). Total:{" "}
+                  <strong className="text-ink tabular-nums">{effectivePresenceSummary.totalCount}</strong>{" "}
                   akun.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => void loadPresence(false)}
+                onClick={() => {
+                  void loadPresence(false);
+                  void loadEmails();
+                  void loadLocals();
+                }}
                 disabled={loadingPresence}
                 className="h-10 px-4 rounded-xl bg-panel-alt border border-line hover:border-lime-brand/60 text-xs sm:text-sm font-bold text-ink inline-flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer shrink-0"
               >
@@ -2459,9 +2553,9 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
               <div className="inline-flex p-1 rounded-xl bg-panel-alt border border-line gap-1 shrink-0">
                 {(
                   [
-                    { id: "all", label: `Semua (${presenceSummary.totalCount})` },
-                    { id: "online", label: `Online (${presenceSummary.onlineCount})` },
-                    { id: "offline", label: `Offline (${presenceSummary.offlineCount})` },
+                    { id: "all", label: `Semua (${effectivePresenceSummary.totalCount})` },
+                    { id: "online", label: `Online (${effectivePresenceSummary.onlineCount})` },
+                    { id: "offline", label: `Offline (${effectivePresenceSummary.offlineCount})` },
                   ] as const
                 ).map((item) => (
                   <button
@@ -2522,7 +2616,7 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
             ) : (
               <div className="space-y-2.5">
                 {filteredPresenceUsers.map((u) => {
-                  const displaySchool = u.schoolName || (u.role === "superadmin" ? "Pusat SuperAdmin" : "Tanpa Sekolah");
+                  const displaySchool = u.schoolName || (u.role === "superadmin" ? "SDN SUKOMORO 1" : "Tanpa Sekolah");
                   const identityText = u.provider === "google" ? u.email : u.username;
                   return (
                     <div
@@ -2564,10 +2658,12 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                         <div className="text-xs text-ink/90">
                           {u.isOnline
                             ? `Aktif ${formatPresenceRelative(u.lastSeenMs, presenceServerTime)}`
-                            : `Terakhir aktif ${formatPresenceRelative(u.lastSeenMs, presenceServerTime)}`}
+                            : u.lastSeenMs > 0
+                              ? `Terakhir aktif ${formatPresenceRelative(u.lastSeenMs, presenceServerTime)}`
+                              : "Belum login di versi terbaru"}
                         </div>
                         <div className="text-[11px] text-muted font-mono">
-                          {formatPresenceTimestamp(u.lastSeenAt)}
+                          {u.lastSeenMs > 0 ? formatPresenceTimestamp(u.lastSeenAt) : "—"}
                         </div>
                       </div>
                     </div>

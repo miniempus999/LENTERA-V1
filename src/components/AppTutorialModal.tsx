@@ -26,7 +26,6 @@ import {
 import type { UserRole } from "../types";
 import { ADMIN_DRIVE_WA_GUIDE } from "../utils/adminDriveGuide";
 import { copyTextSafe } from "../utils/sanitize";
-import { getSelectedTtsVoice } from "../utils/ttsVoices";
 
 interface TutorialChapter {
   id: string;
@@ -67,9 +66,110 @@ function base64ToBlobUrl(base64: string, mimeType: string): string {
   return URL.createObjectURL(new Blob([bytes], { type: mimeType || "audio/wav" }));
 }
 
-function getPreferredBuGuruVoice(): "Kore" | "Zephyr" {
-  const saved = getSelectedTtsVoice("bu_guru");
-  return saved === "Zephyr" ? "Zephyr" : "Kore";
+const TUTORIAL_BU_GURU_VOICE = "Kore" as const;
+const tutorialAudioBlobCache = new Map<string, string>();
+const tutorialAudioInFlight = new Map<string, Promise<string>>();
+
+function tutorialCacheKey(chapterId: string, text: string): string {
+  return `${chapterId}:${TUTORIAL_BU_GURU_VOICE}:${text}`;
+}
+
+class TutorialTtsError extends Error {
+  status: number;
+  code: string;
+  retryAfterMs: number;
+  constructor(message: string, status: number, code = "", retryAfterMs = 0) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function fetchTutorialAudioClip(
+  chapterId: string,
+  text: string,
+  getAuthToken?: () => Promise<string | null>,
+  opts?: { isPrefetch?: boolean }
+): Promise<string> {
+  const key = tutorialCacheKey(chapterId, text);
+  const cached = tutorialAudioBlobCache.get(key);
+  if (cached) return cached;
+
+  const existing = tutorialAudioInFlight.get(key);
+  if (existing) return existing;
+
+  const isPrefetch = Boolean(opts?.isPrefetch);
+  const retryDelays = isPrefetch ? [] : [1800, 3200];
+
+  const task = (async () => {
+    const token = getAuthToken ? await getAuthToken() : null;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    let lastError: TutorialTtsError | null = null;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          text,
+          avatarStyle: "bu_guru",
+          voice: TUTORIAL_BU_GURU_VOICE,
+          mode: "tutorial",
+        }),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (!data.ok || !data.audioBase64) {
+          throw new TutorialTtsError("Audio kosong.", 502);
+        }
+        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || "audio/wav");
+        tutorialAudioBlobCache.set(key, blobUrl);
+        return blobUrl;
+      }
+
+      let errCode = "";
+      let retryAfterMs = retryDelays[attempt] || 4000;
+      try {
+        const errBody = (await res.json()) as { code?: string; retryAfterMs?: number };
+        errCode = errBody.code || "";
+        if (typeof errBody.retryAfterMs === "number" && errBody.retryAfterMs > 0) {
+          retryAfterMs = Math.max(retryAfterMs, Math.min(8000, errBody.retryAfterMs));
+        }
+      } catch {
+        // Ignore JSON parse errors
+      }
+
+      lastError = new TutorialTtsError(`TTS HTTP ${res.status}`, res.status, errCode, retryAfterMs);
+      if (errCode === "NO_GEMINI_KEY") throw lastError;
+
+      const shouldRetry = res.status === 429 || res.status === 502 || res.status === 503;
+      if (shouldRetry && attempt < retryDelays.length) {
+        await waitMs(retryAfterMs);
+        continue;
+      }
+      throw lastError;
+    }
+
+    throw lastError || new TutorialTtsError("Gagal memuat suara AI.", 502);
+  })();
+
+  tutorialAudioInFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    tutorialAudioInFlight.delete(key);
+  }
 }
 
 function pickFemaleIndonesianFallbackVoice(): SpeechSynthesisVoice | undefined {
@@ -599,15 +699,15 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
   const [voiceOn, setVoiceOn] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [autoPlay, setAutoPlay] = useState(false);
+  const [cachedTick, setCachedTick] = useState(0);
 
   const autoTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const abortFetchRef = useRef<AbortController | null>(null);
-  const audioCacheRef = useRef<Map<string, string>>(new Map());
   const speechSessionRef = useRef(0);
   const mountedRef = useRef(true);
   const autoPlayRef = useRef(autoPlay);
   const voiceOnRef = useRef(voiceOn);
+  const prefetchRunRef = useRef(0);
 
   useEffect(() => {
     autoPlayRef.current = autoPlay;
@@ -619,11 +719,9 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
   useEffect(() => {
     mountedRef.current = true;
-    const cache = audioCacheRef.current;
     return () => {
       mountedRef.current = false;
-      cache.forEach((url) => URL.revokeObjectURL(url));
-      cache.clear();
+      prefetchRunRef.current += 1;
     };
   }, []);
 
@@ -651,10 +749,6 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
   const stopSpeech = useCallback(() => {
     speechSessionRef.current += 1;
-    if (abortFetchRef.current) {
-      abortFetchRef.current.abort();
-      abortFetchRef.current = null;
-    }
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -750,65 +844,94 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
     [scheduleNextChapter]
   );
 
+  const startBackgroundPrefetch = useCallback(
+    async (startIdx: number, runId: number) => {
+      // Wait briefly so the active chapter always gets first priority
+      await waitMs(1200);
+      const total = chapters.length;
+      for (let offset = 1; offset < total; offset += 1) {
+        if (!mountedRef.current || !voiceOnRef.current || prefetchRunRef.current !== runId) return;
+        const target = chapters[(startIdx + offset) % total];
+        const key = tutorialCacheKey(target.id, target.tts);
+        if (tutorialAudioBlobCache.has(key)) continue;
+
+        try {
+          await fetchTutorialAudioClip(target.id, target.tts, getAuthToken, {
+            isPrefetch: true,
+          });
+          if (!mountedRef.current || prefetchRunRef.current !== runId) return;
+          setCachedTick((t) => t + 1);
+          await waitMs(1500);
+        } catch (err) {
+          if (!mountedRef.current || prefetchRunRef.current !== runId) return;
+          if (err instanceof TutorialTtsError && err.code === "NO_GEMINI_KEY") {
+            return;
+          }
+          // Back off gently on rate-limit/transient issues without spamming the API
+          await waitMs(err instanceof TutorialTtsError && err.status === 429 ? 12000 : 5000);
+        }
+      }
+    },
+    [chapters, getAuthToken]
+  );
+
   const speakText = useCallback(
-    async (chapterId: string, text: string) => {
+    async (chapterIndex: number, chapterId: string, text: string) => {
       if (!voiceOnRef.current) return;
       stopSpeech();
       clearAutoTimer();
       const sessionId = speechSessionRef.current;
-      const buGuruVoice = getPreferredBuGuruVoice();
-      const cacheKey = `${chapterId}:${buGuruVoice}:${text}`;
-      const cachedUrl = audioCacheRef.current.get(cacheKey);
+      const key = tutorialCacheKey(chapterId, text);
+      const cachedUrl = tutorialAudioBlobCache.get(key);
       if (cachedUrl) {
         playBlobUrl(cachedUrl, sessionId);
+        const runId = ++prefetchRunRef.current;
+        void startBackgroundPrefetch(chapterIndex, runId);
         return;
       }
 
       setVoiceLoading(true);
       try {
-        const token = getAuthToken ? await getAuthToken() : null;
-        if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
-
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (token) headers.Authorization = `Bearer ${token}`;
-
-        const controller = new AbortController();
-        abortFetchRef.current = controller;
-
-        const res = await fetch("/api/tts", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            text,
-            avatarStyle: "bu_guru",
-            voice: buGuruVoice,
-            mode: "tutorial",
-          }),
-          signal: controller.signal,
+        const blobUrl = await fetchTutorialAudioClip(chapterId, text, getAuthToken, {
+          isPrefetch: false,
         });
-        abortFetchRef.current = null;
-
         if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
-        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
-
-        const data = (await res.json()) as {
-          ok?: boolean;
-          audioBase64?: string;
-          mimeType?: string;
-        };
-        if (!data.ok || !data.audioBase64) throw new Error("Audio kosong");
-
-        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || "audio/wav");
-        audioCacheRef.current.set(cacheKey, blobUrl);
+        setCachedTick((t) => t + 1);
         playBlobUrl(blobUrl, sessionId);
+
+        const runId = ++prefetchRunRef.current;
+        void startBackgroundPrefetch(chapterIndex, runId);
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
         if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
         setVoiceLoading(false);
-        speakWithFemaleFallback(text, sessionId);
+
+        if (err instanceof TutorialTtsError && err.code === "NO_GEMINI_KEY") {
+          speakWithFemaleFallback(text, sessionId);
+          return;
+        }
+
+        const isRateLimit = err instanceof TutorialTtsError && err.status === 429;
+        onNotify(
+          isRateLimit
+            ? "Suara Bu Guru sedang antre sebentar (batas kuota menit). Tunggu beberapa detik lalu ulangi bab ini agar suaranya tetap sama."
+            : "Suara AI Bu Guru gagal dimuat sementara. Klik ulang bab ini beberapa detik lagi agar suaranya tetap sama.",
+          "info"
+        );
+        if (autoPlayRef.current) {
+          scheduleNextChapter(AUTO_ADVANCE_MS);
+        }
       }
     },
-    [clearAutoTimer, getAuthToken, playBlobUrl, speakWithFemaleFallback, stopSpeech]
+    [
+      clearAutoTimer,
+      getAuthToken,
+      onNotify,
+      playBlobUrl,
+      scheduleNextChapter,
+      speakWithFemaleFallback,
+      startBackgroundPrefetch,
+      stopSpeech,
+    ]
   );
 
   // Sync starting chapter when opened
@@ -831,8 +954,9 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
   useEffect(() => {
     if (!open) return;
     if (voiceOn) {
-      void speakText(chapter.id, chapter.tts);
+      void speakText(safeIdx, chapter.id, chapter.tts);
     } else {
+      prefetchRunRef.current += 1;
       stopSpeech();
     }
   }, [open, safeIdx, voiceOn, chapter.id, chapter.tts, speakText, stopSpeech]);
@@ -982,6 +1106,10 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
             <div className="space-y-1">
               {chapters.map((c, i) => {
                 const active = i === safeIdx;
+                const audioReady =
+                  cachedTick >= 0 &&
+                  voiceOn &&
+                  tutorialAudioBlobCache.has(tutorialCacheKey(c.id, c.tts));
                 return (
                   <button
                     key={c.id}
@@ -1000,7 +1128,13 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                     >
                       {i + 1}
                     </span>
-                    <span className="truncate">{c.shortTitle}</span>
+                    <span className="truncate flex-1">{c.shortTitle}</span>
+                    {audioReady && (
+                      <span
+                        title="Suara Bu Guru siap diputar instan"
+                        className="w-1.5 h-1.5 rounded-full bg-lime-brand/80 shrink-0"
+                      />
+                    )}
                   </button>
                 );
               })}

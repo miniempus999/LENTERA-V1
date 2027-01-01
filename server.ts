@@ -15,8 +15,10 @@ import {
   matchIndonesianPart,
 } from "./src/utils/glbGlossary.ts";
 import {
+  fetchCollectionFromFirestore,
   initServerFirestore,
   syncLocalStoreToFirestore,
+  upsertPresenceDocToFirestore,
 } from "./serverFirestore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -76,6 +78,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const MAX_PROMPT_LENGTH = 8000;
 const MAX_SYSTEM_LENGTH = 6000;
 const SUPER_ADMIN_EMAILS = new Set(["miniempus00@gmail.com", "miniempus@gmail.com"]);
+const SUPER_ADMIN_SCHOOL_ID = "sdn-sukomoro-1";
+const SUPER_ADMIN_SCHOOL_NAME = "SDN SUKOMORO 1";
 
 const USERNAME_PATTERN = /^[a-z0-9._-]{3,40}$/;
 const SCHOOL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,49}$/;
@@ -1456,7 +1460,7 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
     };
   }
 
-  // Primary bootstrap SuperAdmins are always authorized
+  // Primary bootstrap SuperAdmins are always authorized (home school: SDN SUKOMORO 1)
   if (SUPER_ADMIN_EMAILS.has(decoded.email)) {
     return {
       ok: true,
@@ -1465,6 +1469,8 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
         email: decoded.email,
         name: decoded.name,
         role: "superadmin",
+        schoolId: SUPER_ADMIN_SCHOOL_ID,
+        schoolName: SUPER_ADMIN_SCHOOL_NAME,
         provider: "google",
         idToken: token,
       },
@@ -6131,6 +6137,32 @@ app.post("/api/pjok/video-narrate", requireAuthorizedUser, async (req, res) => {
 // Natural Indonesian teacher speech synthesis via Gemini TTS (v1beta)
 const MAX_TTS_TEXT_LENGTH = 2500;
 const ALLOWED_TTS_VOICES = new Set(["Puck", "Charon", "Fenrir", "Kore", "Zephyr"]);
+const MAX_TUTORIAL_TTS_CACHE_ITEMS = 32;
+interface TutorialTtsCacheEntry {
+  audioBase64: string;
+  mimeType: string;
+  voice: string;
+  keySource: string;
+}
+const tutorialTtsCache = new Map<string, TutorialTtsCacheEntry>();
+const tutorialTtsInFlight = new Map<string, Promise<TutorialTtsCacheEntry>>();
+
+function isRetryableTtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return /429|RESOURCE_EXHAUSTED|quota|rate.?limit|503|UNAVAILABLE|502|ECONNRESET|timeout/i.test(
+    msg
+  );
+}
+
+function isRateLimitTtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return /429|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg);
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
   const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
   const rawText = String(req.body?.text || "")
@@ -6141,6 +6173,7 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
   const avatarStyle =
     rawAvatar === "pak_guru" || rawAvatar === "guru_pjok" ? rawAvatar : "bu_guru";
   const requestedVoice = String(req.body?.voice || "").trim();
+  const isTutorialMode = req.body?.mode === "tutorial";
 
   if (!rawText || rawText.length > MAX_TTS_TEXT_LENGTH) {
     res.status(400).json({
@@ -6148,6 +6181,39 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
       error: "Teks narasi tidak valid atau melebihi batas panjang suara.",
     });
     return;
+  }
+
+  const defaultVoice =
+    avatarStyle === "bu_guru"
+      ? "Kore"
+      : avatarStyle === "guru_pjok"
+        ? "Puck"
+        : "Charon";
+  // Tutorial narration strictly locks to the same warm female Bu Guru voice ("Kore") across every chapter
+  const voice = isTutorialMode
+    ? "Kore"
+    : ALLOWED_TTS_VOICES.has(requestedVoice)
+      ? requestedVoice
+      : defaultVoice;
+  const isFemaleVoice = voice === "Kore" || voice === "Zephyr";
+
+  const tutorialCacheKey = isTutorialMode
+    ? crypto.createHash("sha256").update(`v1|${voice}|${rawText}`).digest("hex")
+    : "";
+
+  if (isTutorialMode && tutorialCacheKey) {
+    const cached = tutorialTtsCache.get(tutorialCacheKey);
+    if (cached) {
+      res.json({
+        ok: true,
+        audioBase64: cached.audioBase64,
+        mimeType: cached.mimeType,
+        voice: cached.voice,
+        keySource: cached.keySource,
+        cached: true,
+      });
+      return;
+    }
   }
 
   const { client: audioClient, source } = getAudioGeminiClientForSchool(authUser?.schoolId);
@@ -6160,19 +6226,9 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
     return;
   }
 
-  const defaultVoice =
-    avatarStyle === "bu_guru"
-      ? "Kore"
-      : avatarStyle === "guru_pjok"
-        ? "Puck"
-        : "Charon";
-  const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : defaultVoice;
-  const isFemaleVoice = voice === "Kore" || voice === "Zephyr";
-  const isTutorialMode = req.body?.mode === "tutorial";
-
   const style = isFemaleVoice
     ? isTutorialMode
-      ? "Warm, gentle, friendly, expressive Indonesian female teacher (Bu Guru) speaking naturally to fellow teachers in a calm, welcoming, smiling conversational tone with smooth human intonation and unhurried pacing, not robotic or stiff"
+      ? "Warm, gentle, consistent Indonesian female teacher (Bu Guru) voice speaking calmly and cheerfully to fellow teachers, clear smooth intonation, natural unhurried pacing"
       : "Natural, warm, expressive, conversational Indonesian female elementary school teacher speaking cheerfully to kids, smooth human intonation, not robotic or stiff"
     : voice === "Fenrir"
       ? "Confident, sporty, energetic, clear Indonesian male PE coach giving lively encouragement to elementary school students on the court, natural human warmth"
@@ -6205,41 +6261,86 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
     });
   };
 
-  try {
-    let interaction;
-    try {
-      interaction = await invokeTts(true);
-    } catch (firstErr) {
-      const firstMsg = firstErr instanceof Error ? firstErr.message : "";
-      if (/language|locale|unsupported|invalid/i.test(firstMsg)) {
-        interaction = await invokeTts(false);
-      } else {
-        throw firstErr;
+  const generateEntry = async (): Promise<TutorialTtsCacheEntry> => {
+    const retryDelays = [2200, 4200];
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        let interaction;
+        try {
+          interaction = await invokeTts(true);
+        } catch (firstErr) {
+          const firstMsg = firstErr instanceof Error ? firstErr.message : "";
+          if (/language|locale|unsupported|invalid/i.test(firstMsg)) {
+            interaction = await invokeTts(false);
+          } else {
+            throw firstErr;
+          }
+        }
+        const outputAudio = interaction.output_audio;
+        if (!outputAudio?.data) {
+          throw new Error("Server suara AI tidak mengembalikan audio.");
+        }
+        return {
+          audioBase64: outputAudio.data,
+          mimeType: outputAudio.mime_type || "audio/wav",
+          voice,
+          keySource: source,
+        };
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retryDelays.length && isRetryableTtsError(err)) {
+          await waitMs(retryDelays[attempt]);
+          continue;
+        }
+        throw err;
       }
     }
+    throw lastErr || new Error("Gagal membuat suara AI.");
+  };
 
-    const outputAudio = interaction.output_audio;
-    if (!outputAudio?.data) {
-      res.status(502).json({
-        ok: false,
-        error: "Server suara AI tidak mengembalikan audio.",
-      });
-      return;
+  try {
+    let entry: TutorialTtsCacheEntry;
+    if (isTutorialMode && tutorialCacheKey) {
+      let pending = tutorialTtsInFlight.get(tutorialCacheKey);
+      if (!pending) {
+        pending = generateEntry().finally(() => {
+          tutorialTtsInFlight.delete(tutorialCacheKey);
+        });
+        tutorialTtsInFlight.set(tutorialCacheKey, pending);
+      }
+      entry = await pending;
+      if (tutorialTtsCache.size >= MAX_TUTORIAL_TTS_CACHE_ITEMS) {
+        const oldestKey = tutorialTtsCache.keys().next().value;
+        if (oldestKey) tutorialTtsCache.delete(oldestKey);
+      }
+      tutorialTtsCache.set(tutorialCacheKey, entry);
+    } else {
+      entry = await generateEntry();
     }
 
     res.json({
       ok: true,
-      audioBase64: outputAudio.data,
-      mimeType: outputAudio.mime_type || "audio/wav",
-      voice,
-      keySource: source,
+      audioBase64: entry.audioBase64,
+      mimeType: entry.mimeType,
+      voice: entry.voice,
+      keySource: entry.keySource,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Gagal membuat suara AI.";
     console.error("TTS synthesis failed:", msg.slice(0, 240));
+    if (isRateLimitTtsError(err)) {
+      res.status(429).json({
+        ok: false,
+        code: "RATE_LIMIT",
+        retryAfterMs: 4500,
+        error: "Kuota suara AI Bu Guru sedang padat sebentar. Mencoba ulang...",
+      });
+      return;
+    }
     res.status(502).json({
       ok: false,
-      error: "Layanan suara AI sedang sibuk. Menggunakan suara browser cadangan.",
+      error: "Layanan suara AI sedang sibuk. Coba ulangi sebentar lagi.",
     });
   }
 });
@@ -6334,6 +6435,8 @@ function saveUserPresence(force = false): void {
   }
 }
 
+const lastPresenceCloudSyncByKey = new Map<string, number>();
+
 function recordUserPresenceOnline(authUser: VerifiedUser): UserPresenceStored {
   ensureUserPresenceLoaded();
   const key = makeAccountKey(authUser);
@@ -6358,6 +6461,11 @@ function recordUserPresenceOnline(authUser: VerifiedUser): UserPresenceStored {
   };
   userPresenceMap.set(key, updated);
   saveUserPresence(wasOffline);
+  const lastCloudSync = lastPresenceCloudSyncByKey.get(key) || 0;
+  if (wasOffline || now - lastCloudSync >= 25_000) {
+    lastPresenceCloudSyncByKey.set(key, now);
+    upsertPresenceDocToFirestore(updated as unknown as Record<string, unknown>);
+  }
   return updated;
 }
 
@@ -6383,6 +6491,7 @@ function recordUserPresenceOffline(authUser: VerifiedUser): void {
   };
   userPresenceMap.set(key, updated);
   saveUserPresence(true);
+  upsertPresenceDocToFirestore(updated as unknown as Record<string, unknown>);
 }
 
 app.post("/api/presence/heartbeat", requireAuthorizedUser, (req, res) => {
@@ -6434,8 +6543,49 @@ app.post("/api/presence/offline", async (req, res) => {
   }
 });
 
-app.get("/api/admin/presence", requireSuperAdmin, (_req, res) => {
+let lastPresenceRemotePullMs = 0;
+
+async function mergePresenceFromFirestore(): Promise<void> {
+  const now = Date.now();
+  if (now - lastPresenceRemotePullMs < 10_000) return;
+  lastPresenceRemotePullMs = now;
+  const docs = await fetchCollectionFromFirestore("user_presence");
+  if (!docs || docs.length === 0) return;
+  for (const rec of docs) {
+    const key = typeof rec.accountKey === "string" ? rec.accountKey.trim() : "";
+    if (!key) continue;
+    const remoteMs =
+      typeof rec.lastSeenMs === "number" && Number.isFinite(rec.lastSeenMs) ? rec.lastSeenMs : 0;
+    const existing = userPresenceMap.get(key);
+    if (existing && existing.lastSeenMs >= remoteMs) continue;
+    const role: UserRole =
+      rec.role === "superadmin" ||
+      rec.role === "admin_sekolah" ||
+      rec.role === "kepsek"
+        ? rec.role
+        : "guru";
+    const provider: "google" | "local" = rec.provider === "google" ? "google" : "local";
+    const lastSeenAt = typeof rec.lastSeenAt === "string" ? rec.lastSeenAt : "";
+    userPresenceMap.set(key, {
+      accountKey: key,
+      name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Pengguna",
+      role,
+      schoolId: typeof rec.schoolId === "string" ? rec.schoolId.trim() : "",
+      schoolName: typeof rec.schoolName === "string" ? rec.schoolName.trim() : "",
+      provider,
+      email: typeof rec.email === "string" ? rec.email.trim() : "",
+      username: typeof rec.username === "string" ? rec.username.trim() : "",
+      status: rec.status === "online" ? "online" : "offline",
+      lastSeenMs: remoteMs,
+      lastSeenAt,
+      lastEventAt: typeof rec.lastEventAt === "string" ? rec.lastEventAt : lastSeenAt,
+    });
+  }
+}
+
+app.get("/api/admin/presence", requireSuperAdmin, async (_req, res) => {
   ensureUserPresenceLoaded();
+  await mergePresenceFromFirestore();
   const now = Date.now();
   const users = Array.from(userPresenceMap.values()).map((rec) => {
     const isOnline =
@@ -6470,8 +6620,31 @@ app.get("/api/admin/presence", requireSuperAdmin, (_req, res) => {
   });
 });
 
+function ensureSuperAdminHomeSchool(): void {
+  try {
+    const schools = loadSchools();
+    const exists = schools.some(
+      (s) => s.schoolId.trim().toLowerCase() === SUPER_ADMIN_SCHOOL_ID
+    );
+    if (!exists) {
+      const now = new Date().toISOString();
+      schools.unshift({
+        schoolId: SUPER_ADMIN_SCHOOL_ID,
+        schoolName: SUPER_ADMIN_SCHOOL_NAME,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: "miniempus@gmail.com",
+      });
+      saveSchools(schools);
+    }
+  } catch (err) {
+    console.warn("Could not ensure SuperAdmin home school:", err);
+  }
+}
+
 async function startServer() {
   await initServerFirestore(DATA_DIR);
+  ensureSuperAdminHomeSchool();
   const isProd = process.env.NODE_ENV === "production";
 
   if (!isProd) {
