@@ -2708,6 +2708,7 @@ export default function App() {
         <AppTutorialModal
           open={appTutorialOpen}
           userRole={googleUser.role}
+          getAuthToken={getAuthToken}
           onClose={() => setAppTutorialOpen(false)}
           onNavigate={(target) => goSection(target as AppSection)}
           onNotify={notify}
@@ -4305,6 +4306,7 @@ export default function App() {
         <AppTutorialModal
           open={appTutorialOpen}
           userRole={googleUser.role}
+          getAuthToken={getAuthToken}
           onClose={() => setAppTutorialOpen(false)}
           onNavigate={(target) => goSection(target as AppSection)}
           onNotify={notify}

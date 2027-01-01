@@ -10,6 +10,7 @@ import {
   FileDown,
   Gamepad2,
   HardDrive,
+  Loader2,
   NotebookPen,
   Pause,
   Play,
@@ -25,6 +26,7 @@ import {
 import type { UserRole } from "../types";
 import { ADMIN_DRIVE_WA_GUIDE } from "../utils/adminDriveGuide";
 import { copyTextSafe } from "../utils/sanitize";
+import { getSelectedTtsVoice } from "../utils/ttsVoices";
 
 interface TutorialChapter {
   id: string;
@@ -47,12 +49,50 @@ interface AppTutorialModalProps {
   open: boolean;
   initialChapterId?: string;
   userRole: UserRole;
+  getAuthToken?: () => Promise<string | null>;
   onClose: () => void;
   onNavigate: (section: string) => void;
   onNotify: (text: string, type?: "success" | "error" | "info") => void;
 }
 
-const AUTO_ADVANCE_MS = 9000;
+const AUTO_ADVANCE_MS = 9500;
+const AUTO_ADVANCE_AFTER_AUDIO_MS = 1100;
+
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType || "audio/wav" }));
+}
+
+function getPreferredBuGuruVoice(): "Kore" | "Zephyr" {
+  const saved = getSelectedTtsVoice("bu_guru");
+  return saved === "Zephyr" ? "Zephyr" : "Kore";
+}
+
+function pickFemaleIndonesianFallbackVoice(): SpeechSynthesisVoice | undefined {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return undefined;
+  const voices = window.speechSynthesis.getVoices();
+  let best: SpeechSynthesisVoice | undefined;
+  let bestScore = -1;
+  for (const v of voices) {
+    const lang = v.lang.toLowerCase();
+    if (!lang.startsWith("id")) continue;
+    const name = v.name.toLowerCase();
+    let score = 10;
+    if (name.includes("gadis") || name.includes("damayanti") || name.includes("female")) score += 25;
+    if (name.includes("google")) score += 12;
+    if (name.includes("neural") || name.includes("natural")) score += 15;
+    if (name.includes("ardi") || name.includes("male")) score -= 20;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best;
+}
 
 function StageCard({
   accent,
@@ -76,6 +116,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
   open,
   initialChapterId,
   userRole,
+  getAuthToken,
   onClose,
   onNavigate,
   onNotify,
@@ -96,7 +137,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Gunakan tombol Narasi Suara atau Putar Otomatis di atas bila ingin menyimak panduan sambil bersantai.",
         ],
         tip: "💡 Tips Pertama: Gunakan tombol panah kiri/kanan (← / →) di keyboard untuk berpindah bab dengan cepat!",
-        tts: "Selamat datang di panduan lengkap Lentera Guru. Aplikasi ini menyatukan perangkat ajar, bank soal, materi interaktif, PJOK, administrasi kepala sekolah, refleksi, dan game edukasi tiga dimensi dalam satu portal.",
+        tts: "Halo Bapak dan Ibu guru, selamat datang di Lentera Guru. Nah, di satu portal ini semuanya sudah menyatu rapi, mulai dari perangkat ajar, bank soal, materi interaktif, PJOK, administrasi kepala sekolah, jurnal refleksi, sampai game edukasi tiga dimensi.",
         accent: "border-lime-brand/40",
         icon: <Sparkles className="w-4 h-4" />,
         stage: (
@@ -136,7 +177,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Unggah logo sekolah, tanda tangan, dan stempel transparan agar otomatis muncul rapi di cetak Word & PDF.",
         ],
         tip: "💡 Tips: Data GTK yang sudah diisi guru otomatis siap ditarik ke SK Pembagian Tugas & Database GTK di menu Kepala Sekolah.",
-        tts: "Langkah pertama sebelum membuat dokumen adalah melengkapi menu Identitas dan Kop. Data sekolah bersama diisi oleh admin, sedangkan biodata pribadi diisi masing-masing guru sehingga kop surat dan tanda tangan langsung otomatis terpasang.",
+        tts: "Langkah pertama, yuk lengkapi dulu menu Identitas dan Kop Sekolah. Data sekolah bersama cukup diisi admin, sedangkan biodata pribadi diisi masing-masing guru. Nanti kop surat, logo, dan tanda tangan otomatis terpasang rapi di setiap dokumen.",
         trySection: "identitas",
         tryLabel: "Buka Identitas & KOP",
         accent: "border-sky-brand/40",
@@ -183,7 +224,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Edit langsung hasil dokumen di layar, lalu simpan ke Draft, unduh Word, cetak PDF, atau simpan ke Drive Sekolah.",
         ],
         tip: "💡 Tips: Gunakan mode singkat untuk draf cepat atau mode lengkap untuk dokumen siap supervisi pengawas.",
-        tts: "Di menu Perangkat Ajar, format sudah memakai regulasi terbaru delapan dimensi profil lulusan dan pembelajaran mendalam. Anda bisa mencentang banyak dokumen sekaligus karena sistem memprosesnya secara berurutan satu per satu agar hasilnya utuh.",
+        tts: "Di menu Perangkat Ajar, formatnya sudah mengikuti aturan terbaru delapan dimensi profil lulusan dan pembelajaran mendalam. Bapak Ibu bisa centang banyak dokumen sekaligus ya, nanti sistem menyusunnya satu per satu supaya isinya tetap utuh dan tidak terpotong.",
         trySection: "generator",
         tryLabel: "Coba Perangkat Ajar",
         accent: "border-lime-brand/40",
@@ -234,7 +275,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Aktifkan di menu Paket Ujian & CBT agar siswa bisa mengerjakan dengan token ruang ujian dan nilai langsung terekap.",
         ],
         tip: "💡 Tips: Selalu periksa kunci jawaban di tab Kunci & Rubrik sebelum mengaktifkan paket ujian CBT.",
-        tts: "Menu Bank Soal memudahkan Anda membuat soal pilihan ganda, isian, dan esai lengkap dengan kisi-kisi serta kunci jawaban. Paket soal juga bisa langsung diaktifkan menjadi ujian CBT online untuk siswa.",
+        tts: "Nah, di Bank Soal, Bapak Ibu bisa membuat soal pilihan ganda, isian, dan esai lengkap dengan kisi-kisi serta kunci jawabannya. Kalau sudah siap, paket soalnya bisa langsung diaktifkan menjadi ujian CBT online untuk siswa.",
         trySection: "soal",
         tryLabel: "Buka Bank Soal",
         accent: "border-sky-brand/40",
@@ -275,7 +316,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Saat presentasi, siswa bisa langsung mengikuti cek pemahaman: Perlu Diulang, Cukup Paham, atau Paham Sekali.",
         ],
         tip: "💡 Tips: Jika memakai dropdown simulasi PhET, tidak perlu menempel ulang URL manual di kolom link.",
-        tts: "Di Materi Interaktif, Anda bisa membuat slide presentasi kelas yang sudah dilengkapi simulasi PhET dan slide refleksi akhir untuk mengecek pemahaman siswa secara langsung.",
+        tts: "Di Materi Interaktif, satu topik pelajaran bisa langsung berubah jadi slide presentasi yang menarik. Sudah ada simulasi PhET siap pakai dan slide refleksi di akhir, supaya kita bisa langsung tahu apakah siswa sudah paham atau masih perlu diulang.",
         trySection: "materi",
         tryLabel: "Buka Materi Interaktif",
         accent: "border-blue-400/40",
@@ -314,7 +355,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Catat penilaian gerak dan sikap siswa dengan rubrik PJOK siap pakai.",
         ],
         tip: "💡 Tips: Buka peragaan 3D dengan layar penuh saat mengajar di dalam kelas atau aula.",
-        tts: "Ruang khusus PJOK menyediakan panduan gerak dasar, model tiga dimensi interaktif, narasi suara, dan rubrik penilaian praktik olahraga.",
+        tts: "Untuk guru olahraga, Ruang PJOK sudah menyediakan panduan gerak dasar, peragaan tiga dimensi yang interaktif, narasi suara, dan rubrik penilaian praktik agar siswa lebih mudah meniru gerakan dengan aman.",
         trySection: "pjok",
         tryLabel: "Buka Ruang PJOK",
         accent: "border-emerald-400/40",
@@ -347,7 +388,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "18 template Excel (Absensi, Database GTK, Piket, Supervisi, Inventaris, BOS/RKAS, UKS) bisa langsung diedit dan diunduh .xlsx.",
         ],
         tip: "💡 Tips: Klik tombol tarik data GTK di SK Pembagian Tugas / Database GTK agar nama & NIP guru terisi otomatis.",
-        tts: "Di ruang Kepala Sekolah tersedia dua puluh satu template dokumen resmi dan delapan belas tabel Excel siap pakai, dengan pilihan mode Sekolah maupun Madrasah yang otomatis menyesuaikan istilah.",
+        tts: "Di ruang Kepala Sekolah, tersedia dua puluh satu template dokumen resmi dan delapan belas tabel Excel siap pakai. Tinggal pilih mode Sekolah atau Madrasah ya, nanti seluruh istilahnya otomatis menyesuaikan.",
         trySection: "kepsek",
         tryLabel: "Buka Kepala Sekolah",
         accent: "border-amber-brand/40",
@@ -381,7 +422,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Semua riwayat jurnal tersusun rapi sehingga mudah dipakai sebagai bukti supervisi & portofolio guru.",
         ],
         tip: "💡 Tips: Luangkan 2 menit sepulang mengajar agar catatan refleksi selalu lengkap di akhir semester.",
-        tts: "Menu Jurnal Refleksi membantu guru mencatat suasana kelas, ketercapaian belajar, dan tindak lanjut setiap pertemuan dengan cepat, lengkap dengan ekspor Word dan Excel.",
+        tts: "Menu Jurnal Refleksi membantu kita mencatat suasana kelas, ketercapaian belajar, dan tindak lanjut setiap pertemuan dengan cepat. Nanti rekapnya langsung siap diunduh ke Word maupun Excel.",
         trySection: "refleksi",
         tryLabel: "Buka Refleksi Mapel",
         accent: "border-rose-400/40",
@@ -414,7 +455,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Pilih Mode Terang di dalam game bila ruang kelas sangat terang atau terkena pantulan matahari.",
         ],
         tip: "💡 Tips: Siapkan daftar nama siswa per kelas di menu Game agar bisa langsung ditarik ke Roda Putar & Ular Tangga.",
-        tts: "Di menu Game Edukasi tiga dimensi, Anda bisa memainkan sepuluh mini game kelas yang seru bersama siswa. Di dalamnya juga sudah ada tutorial animasi khusus cara memainkan setiap lomba.",
+        tts: "Biar suasana kelas makin seru, coba buka Game Edukasi tiga dimensi. Ada sepuluh mini game lomba kelas yang bisa dimainkan bersama siswa, dan di dalamnya juga sudah tersedia tutorial animasi cara bermainnya.",
         trySection: "kota3d",
         tryLabel: "Buka Game 3D",
         accent: "border-violet-400/40",
@@ -449,7 +490,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Setelah aktif, SEMUA guru (termasuk yang login pakai Username biasa) otomatis menyimpan ke subfolder rapi (Modul Ajar / Kelas ..., Bank Soal, Kepala Sekolah, Jurnal Refleksi) tanpa login Google lagi!",
         ],
         tip: "💡 Tips: Klik tombol 'Salin Panduan WA (Admin Sekolah)' di bawah untuk langsung mengirim langkah pemasangan lengkap lewat WhatsApp ke Admin Sekolah.",
-        tts: "Setiap sekolah menyimpan arsipnya di Google Drive sekolahnya sendiri. Admin sekolah cukup memasang penghubung satu kali selama tiga menit di script dot google dot com. Setelah itu, semua guru baik login username maupun Google otomatis menyimpan ke subfolder rapi tanpa perlu setting apa pun lagi.",
+        tts: "Untuk penyimpanan, setiap sekolah menyimpan arsipnya di Google Drive sekolahnya sendiri. Admin sekolah cukup memasang penghubung satu kali sekitar tiga menit di Google Apps Script. Setelah aktif, semua guru otomatis menyimpan ke subfolder rapi tanpa perlu login Google lagi.",
         trySection: "drive",
         tryLabel: "Buka Drive & Pengaturan",
         accent: "border-cyan-400/40",
@@ -496,7 +537,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
                 "Periksa indikator Kunci AI Khusus agar setiap sekolah tetap lancar memakai generator AI.",
               ],
               tip: "💡 Tips: Jika sekolah ingin menonaktifkan akses seorang guru, cukup ubah atau hapus akunnya dari Panel Admin.",
-              tts: "Panel Admin memudahkan Anda mengelola akun username guru, memeriksa kesiapan kunci AI sekolah, serta memantau status online guru secara langsung.",
+              tts: "Di Panel Admin, Bapak Ibu bisa mengelola akun username guru, mengecek kesiapan kunci AI sekolah, dan memantau siapa saja guru yang sedang online secara langsung.",
               trySection: "admin",
               tryLabel: "Buka Panel Admin",
               adminOnly: true,
@@ -531,7 +572,7 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
           "Buka kembali menu Panduan & Tutorial ini kapan saja dari bar atas Dashboard atau sidebar.",
         ],
         tip: "🎉 Selamat! Anda sudah menyelesaikan panduan lengkap Lentera Guru. Semoga aktivitas mengajar dan administrasi sekolah makin ringan!",
-        tts: "Selamat! Anda telah menyelesaikan seluruh panduan Lentera Guru. Semua dokumen siap diedit, dicetak A4 atau F4, maupun diunduh dalam format Word dan Excel. Selamat mengajar!",
+        tts: "Alhamdulillah, selesai sudah seluruh panduan Lentera Guru. Semua dokumen siap diedit, dicetak rapi ukuran A4 atau F4, maupun diunduh ke Word dan Excel. Selamat mengajar dan semoga selalu dimudahkan ya.",
         accent: "border-lime-brand/40",
         icon: <FileDown className="w-4 h-4" />,
         stage: (
@@ -556,13 +597,71 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
 
   const [idx, setIdx] = useState(0);
   const [voiceOn, setVoiceOn] = useState(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
   const [autoPlay, setAutoPlay] = useState(false);
+
   const autoTimerRef = useRef<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const abortFetchRef = useRef<AbortController | null>(null);
+  const audioCacheRef = useRef<Map<string, string>>(new Map());
+  const speechSessionRef = useRef(0);
+  const mountedRef = useRef(true);
+  const autoPlayRef = useRef(autoPlay);
+  const voiceOnRef = useRef(voiceOn);
+
+  useEffect(() => {
+    autoPlayRef.current = autoPlay;
+  }, [autoPlay]);
+
+  useEffect(() => {
+    voiceOnRef.current = voiceOn;
+  }, [voiceOn]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const cache = audioCacheRef.current;
+    return () => {
+      mountedRef.current = false;
+      cache.forEach((url) => URL.revokeObjectURL(url));
+      cache.clear();
+    };
+  }, []);
 
   const safeIdx = Math.min(idx, Math.max(0, chapters.length - 1));
   const chapter = chapters[safeIdx];
 
+  const clearAutoTimer = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleNextChapter = useCallback(
+    (delayMs: number) => {
+      clearAutoTimer();
+      if (!autoPlayRef.current) return;
+      autoTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current || !autoPlayRef.current) return;
+        setIdx((prev) => (prev + 1 < chapters.length ? prev + 1 : 0));
+      }, delayMs);
+    },
+    [chapters.length, clearAutoTimer]
+  );
+
   const stopSpeech = useCallback(() => {
+    speechSessionRef.current += 1;
+    if (abortFetchRef.current) {
+      abortFetchRef.current.abort();
+      abortFetchRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.onplay = null;
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
     try {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
@@ -570,33 +669,154 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
     } catch {
       // Ignore speech errors
     }
+    if (mountedRef.current) {
+      setVoiceLoading(false);
+    }
   }, []);
 
-  const speakText = useCallback(
-    (text: string) => {
-      if (!voiceOn || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const speakWithFemaleFallback = useCallback(
+    (text: string, sessionId: number) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        if (autoPlayRef.current && mountedRef.current && speechSessionRef.current === sessionId) {
+          scheduleNextChapter(AUTO_ADVANCE_MS);
+        }
+        return;
+      }
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = "id-ID";
-        utter.rate = 1.02;
-        const voices = window.speechSynthesis.getVoices();
-        const idVoice = voices.find((v) => v.lang.toLowerCase().startsWith("id"));
-        if (idVoice) utter.voice = idVoice;
+        utter.rate = 0.94;
+        utter.pitch = 1.06;
+        const chosen = pickFemaleIndonesianFallbackVoice();
+        if (chosen) utter.voice = chosen;
+        utter.onend = () => {
+          if (mountedRef.current && speechSessionRef.current === sessionId && autoPlayRef.current) {
+            scheduleNextChapter(AUTO_ADVANCE_AFTER_AUDIO_MS);
+          }
+        };
+        utter.onerror = () => {
+          if (mountedRef.current && speechSessionRef.current === sessionId && autoPlayRef.current) {
+            scheduleNextChapter(AUTO_ADVANCE_MS);
+          }
+        };
         window.speechSynthesis.speak(utter);
       } catch {
-        // Ignore speech errors
+        if (autoPlayRef.current && mountedRef.current && speechSessionRef.current === sessionId) {
+          scheduleNextChapter(AUTO_ADVANCE_MS);
+        }
       }
     },
-    [voiceOn]
+    [scheduleNextChapter]
+  );
+
+  const playBlobUrl = useCallback(
+    (blobUrl: string, sessionId: number) => {
+      if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
+      const audio = new Audio(blobUrl);
+      audioRef.current = audio;
+
+      audio.onplay = () => {
+        if (mountedRef.current && speechSessionRef.current === sessionId) {
+          setVoiceLoading(false);
+        }
+      };
+      audio.onended = () => {
+        if (mountedRef.current && speechSessionRef.current === sessionId) {
+          audioRef.current = null;
+          setVoiceLoading(false);
+          if (autoPlayRef.current) {
+            scheduleNextChapter(AUTO_ADVANCE_AFTER_AUDIO_MS);
+          }
+        }
+      };
+      audio.onerror = () => {
+        if (mountedRef.current && speechSessionRef.current === sessionId) {
+          audioRef.current = null;
+          setVoiceLoading(false);
+          if (autoPlayRef.current) {
+            scheduleNextChapter(AUTO_ADVANCE_MS);
+          }
+        }
+      };
+
+      audio.play().catch(() => {
+        if (mountedRef.current && speechSessionRef.current === sessionId) {
+          audioRef.current = null;
+          setVoiceLoading(false);
+        }
+      });
+    },
+    [scheduleNextChapter]
+  );
+
+  const speakText = useCallback(
+    async (chapterId: string, text: string) => {
+      if (!voiceOnRef.current) return;
+      stopSpeech();
+      clearAutoTimer();
+      const sessionId = speechSessionRef.current;
+      const buGuruVoice = getPreferredBuGuruVoice();
+      const cacheKey = `${chapterId}:${buGuruVoice}:${text}`;
+      const cachedUrl = audioCacheRef.current.get(cacheKey);
+      if (cachedUrl) {
+        playBlobUrl(cachedUrl, sessionId);
+        return;
+      }
+
+      setVoiceLoading(true);
+      try {
+        const token = getAuthToken ? await getAuthToken() : null;
+        if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
+
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const controller = new AbortController();
+        abortFetchRef.current = controller;
+
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            text,
+            avatarStyle: "bu_guru",
+            voice: buGuruVoice,
+            mode: "tutorial",
+          }),
+          signal: controller.signal,
+        });
+        abortFetchRef.current = null;
+
+        if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
+        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+
+        const data = (await res.json()) as {
+          ok?: boolean;
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (!data.ok || !data.audioBase64) throw new Error("Audio kosong");
+
+        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || "audio/wav");
+        audioCacheRef.current.set(cacheKey, blobUrl);
+        playBlobUrl(blobUrl, sessionId);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
+        setVoiceLoading(false);
+        speakWithFemaleFallback(text, sessionId);
+      }
+    },
+    [clearAutoTimer, getAuthToken, playBlobUrl, speakWithFemaleFallback, stopSpeech]
   );
 
   // Sync starting chapter when opened
   useEffect(() => {
     if (!open) {
       stopSpeech();
+      clearAutoTimer();
       setAutoPlay(false);
-      if (autoTimerRef.current) window.clearTimeout(autoTimerRef.current);
       return;
     }
     if (initialChapterId) {
@@ -605,29 +825,27 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
     } else {
       setIdx(0);
     }
-  }, [open, initialChapterId, chapters, stopSpeech]);
+  }, [open, initialChapterId, chapters, stopSpeech, clearAutoTimer]);
 
   // Voice narration when chapter changes while voice is enabled
   useEffect(() => {
     if (!open) return;
-    if (voiceOn) speakText(chapter.tts);
-    else stopSpeech();
-  }, [open, safeIdx, voiceOn, chapter.tts, speakText, stopSpeech]);
-
-  // Auto-advance timer
-  useEffect(() => {
-    if (autoTimerRef.current) {
-      window.clearTimeout(autoTimerRef.current);
-      autoTimerRef.current = null;
+    if (voiceOn) {
+      void speakText(chapter.id, chapter.tts);
+    } else {
+      stopSpeech();
     }
-    if (!open || !autoPlay) return;
+  }, [open, safeIdx, voiceOn, chapter.id, chapter.tts, speakText, stopSpeech]);
+
+  // Auto-advance timer when voice narration is OFF (when voice is ON, audio.onended advances)
+  useEffect(() => {
+    clearAutoTimer();
+    if (!open || !autoPlay || voiceOn) return;
     autoTimerRef.current = window.setTimeout(() => {
       setIdx((prev) => (prev + 1 < chapters.length ? prev + 1 : 0));
     }, AUTO_ADVANCE_MS);
-    return () => {
-      if (autoTimerRef.current) window.clearTimeout(autoTimerRef.current);
-    };
-  }, [open, autoPlay, safeIdx, chapters.length]);
+    return clearAutoTimer;
+  }, [open, autoPlay, voiceOn, safeIdx, chapters.length, clearAutoTimer]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -688,14 +906,25 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
             <button
               type="button"
               onClick={() => setVoiceOn((v) => !v)}
+              title="Putar narasi dengan suara Bu Guru"
               className={`h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
                 voiceOn
                   ? "bg-sky-brand/20 border-sky-brand/60 text-sky-brand"
                   : "bg-panel-alt border-line text-muted hover:text-ink"
               }`}
             >
-              {voiceOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{voiceOn ? "Suara Aktif" : "Narasi Suara"}</span>
+              {voiceOn ? (
+                voiceLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {voiceOn ? (voiceLoading ? "Memuat Suara..." : "Bu Guru Aktif") : "Suara Bu Guru"}
+              </span>
             </button>
             <button
               type="button"

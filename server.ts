@@ -6168,9 +6168,12 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
         : "Charon";
   const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : defaultVoice;
   const isFemaleVoice = voice === "Kore" || voice === "Zephyr";
+  const isTutorialMode = req.body?.mode === "tutorial";
 
   const style = isFemaleVoice
-    ? "Natural, warm, expressive, conversational Indonesian female elementary school teacher speaking cheerfully to kids, smooth human intonation, not robotic or stiff"
+    ? isTutorialMode
+      ? "Warm, gentle, friendly, expressive Indonesian female teacher (Bu Guru) speaking naturally to fellow teachers in a calm, welcoming, smiling conversational tone with smooth human intonation and unhurried pacing, not robotic or stiff"
+      : "Natural, warm, expressive, conversational Indonesian female elementary school teacher speaking cheerfully to kids, smooth human intonation, not robotic or stiff"
     : voice === "Fenrir"
       ? "Confident, sporty, energetic, clear Indonesian male PE coach giving lively encouragement to elementary school students on the court, natural human warmth"
       : voice === "Puck"
