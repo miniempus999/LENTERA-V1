@@ -4,7 +4,7 @@
         <meta charset="UTF-8"/>
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
         <title>Lentera Guru — Kota Belajar 3D Interaktif</title>
-        <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23072226'/%3E%3Ccircle cx='16' cy='17' r='9' fill='%23fbbf24' fill-opacity='0.28'/%3E%3Cpath d='M16 4v3M12 7h8l2 4v10l-3 5h-6l-3-5V11l2-4z' fill='%23fef3c7' stroke='%23f59e0b' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M16 12c2.2 2.4 2.5 4.7 0 6.5-2.5-1.8-2.2-4.1 0-6.5z' fill='%23f59e0b'/%3E%3C/svg%3E"/>
+        <link rel="icon" type="image/png" href="/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png"/>
         <meta name="copyright" content="© 2026 Lentera Guru."/>
         <meta name="author" content="Lentera Guru"/>
         <meta name="app-build" content="LENTERAGURU-2026"/>
@@ -50617,14 +50617,21 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     width: 44px;
     height: 44px;
     border-radius: 13px;
-    background: radial-gradient(circle at 50% 58%, rgba(251, 191, 36, 0.28), #072226 72%);
-    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: #21090c;
+    border: 1px solid rgba(251, 191, 36, 0.55);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    box-shadow: 0 0 22px rgba(251, 191, 36, 0.24), inset 0 0 12px rgba(251, 191, 36, 0.14);
-    animation: lg-halo 3.2s ease-in-out infinite;
+    overflow: hidden;
+    padding: 0;
+    box-shadow: 0 0 20px rgba(251, 191, 36, 0.24);
+  }
+  .lg-brand-logo-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
   .lg-lantern-svg {
     overflow: visible;
@@ -80802,15 +80809,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       sidebar.innerHTML =
         "<div class=\"ss-brand\">" +
           "<div class=\"ss-brand-icon\" aria-hidden=\"true\">" +
-            "<svg class=\"lg-lantern-svg\" width=\"28\" height=\"28\" viewBox=\"0 0 32 32\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">" +
-              "<circle class=\"lg-lantern-glow\" cx=\"16\" cy=\"17\" r=\"10\" fill=\"#fbbf24\" fill-opacity=\"0.32\"/>" +
-              "<circle cx=\"16\" cy=\"4.5\" r=\"2\" stroke=\"#fbbf24\" stroke-width=\"1.6\"/>" +
-              "<path d=\"M12.5 8.5h7l1.8 2.2H10.7l1.8-2.2z\" fill=\"#f59e0b\"/>" +
-              "<path d=\"M10 10.7h12l1.2 9.8-3.4 5h-7.6l-3.4-5 1.2-9.8z\" fill=\"#fef3c7\" fill-opacity=\"0.92\" stroke=\"#f59e0b\" stroke-width=\"1.6\" stroke-linejoin=\"round\"/>" +
-              "<path class=\"lg-lantern-flame\" d=\"M16 12.6c2.2 2.5 2.7 5.2 0 7.2-2.7-2-2.2-4.7 0-7.2z\" fill=\"#ea580c\"/>" +
-              "<path class=\"lg-lantern-flame\" d=\"M16 14.5c1.1 1.4 1.3 2.9 0 4.2-1.3-1.3-1.1-2.8 0-4.2z\" fill=\"#fef08a\"/>" +
-              "<path d=\"M11.6 25.5h8.8l-.8 2.2h-7.2l-.8-2.2z\" fill=\"#d97706\"/>" +
-            "</svg>" +
+            "<img class=\"lg-brand-logo-img\" src=\"/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png\" alt=\"Logo LENTERA GURU\"/>" +
           "</div>" +
           "<div><div class=\"ss-brand-title\" style=\"letter-spacing:0.01em\">LENTERA GURU</div><div class=\"ss-brand-sub\">Kampus Belajar 3D</div></div>" +
         "</div>" +
@@ -81015,16 +81014,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       left.id = "ss-login-left";
       left.innerHTML =
         "<img src=\"./assets/images/lentera_login_arcade_1798199192692.jpg\" alt=\"Maskot robot Lentera Guru di podium juara\" referrerpolicy=\"no-referrer\" onerror=\"this.style.display=\x27none\x27\"/>" +
-        "<div style=\"display:inline-flex;align-items:center;gap:8px;justify-content:center\">" +
-          "<svg class=\"lg-lantern-svg\" width=\"28\" height=\"28\" viewBox=\"0 0 32 32\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">" +
-            "<circle class=\"lg-lantern-glow\" cx=\"16\" cy=\"17\" r=\"10\" fill=\"#fbbf24\" fill-opacity=\"0.35\"/>" +
-            "<circle cx=\"16\" cy=\"4.5\" r=\"2\" stroke=\"#fbbf24\" stroke-width=\"1.6\"/>" +
-            "<path d=\"M12.5 8.5h7l1.8 2.2H10.7l1.8-2.2z\" fill=\"#f59e0b\"/>" +
-            "<path d=\"M10 10.7h12l1.2 9.8-3.4 5h-7.6l-3.4-5 1.2-9.8z\" fill=\"#fef3c7\" stroke=\"#f59e0b\" stroke-width=\"1.6\" stroke-linejoin=\"round\"/>" +
-            "<path class=\"lg-lantern-flame\" d=\"M16 12.6c2.2 2.5 2.7 5.2 0 7.2-2.7-2-2.2-4.7 0-7.2z\" fill=\"#ea580c\"/>" +
-            "<path class=\"lg-lantern-flame\" d=\"M16 14.5c1.1 1.4 1.3 2.9 0 4.2-1.3-1.3-1.1-2.8 0-4.2z\" fill=\"#fef08a\"/>" +
-            "<path d=\"M11.6 25.5h8.8l-.8 2.2h-7.2l-.8-2.2z\" fill=\"#d97706\"/>" +
-          "</svg>" +
+        "<div style=\"display:inline-flex;align-items:center;gap:10px;justify-content:center\">" +
+          "<div class=\"ss-brand-icon\" aria-hidden=\"true\" style=\"width:38px;height:38px;border-radius:11px\">" +
+            "<img class=\"lg-brand-logo-img\" src=\"/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png\" alt=\"Logo LENTERA GURU\"/>" +
+          "</div>" +
           "<div style=\"font-family:Outfit,sans-serif;font-size:22px;font-weight:800;color:#f0fdfa;letter-spacing:0.01em\">LENTERA GURU</div>" +
         "</div>" +
         "<p style=\"font-size:12.5px;color:#99f6e4;line-height:1.5;max-width:26ch;margin:0\">Jelajahi gedung materi, kumpulkan koin kuis, dan menangkan balap menuju Pulau Victory.</p>";
@@ -96685,12 +96678,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     border-bottom: 1px solid var(--lg-side-line) !important;
   }
   .ss-brand-icon {
-    width: 40px !important;
-    height: 40px !important;
+    width: 42px !important;
+    height: 42px !important;
     border-radius: 12px !important;
-    background: linear-gradient(135deg, #2563eb 0%, #f59e0b 140%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.22) !important;
-    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.36) !important;
+    background: #21090c !important;
+    border: 1px solid rgba(251, 191, 36, 0.55) !important;
+    box-shadow: 0 0 20px rgba(251, 191, 36, 0.22) !important;
+    overflow: hidden !important;
+    padding: 0 !important;
     animation: none !important;
   }
   .ss-brand-icon .lg-lantern-svg {
@@ -100604,8 +100599,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     border-right-color: rgba(255, 255, 255, 0.16) !important;
   }
   body[data-lg-theme="agustus"] .ss-brand-icon {
-    background: linear-gradient(180deg, #dc2626 0%, #dc2626 50%, #ffffff 50%, #f8fafc 100%) !important;
-    box-shadow: 0 6px 18px rgba(220, 38, 38, 0.45) !important;
+    background: #21090c !important;
+    border-color: rgba(252, 165, 165, 0.7) !important;
+    box-shadow: 0 6px 18px rgba(220, 38, 38, 0.38) !important;
   }
   body[data-lg-theme="agustus"] .ss-brand-sub { color: #fecaca !important; }
   body[data-lg-theme="agustus"] .ss-nav-btn.ss-active,
@@ -100677,7 +100673,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     border-right-color: rgba(245, 200, 91, 0.22) !important;
   }
   body[data-lg-theme="ramadhan"] .ss-brand-icon {
-    background: linear-gradient(135deg, #d9a441 0%, #0f766e 120%) !important;
+    background: #21090c !important;
+    border-color: rgba(251, 191, 36, 0.65) !important;
     box-shadow: 0 6px 18px rgba(217, 164, 65, 0.36) !important;
   }
   body[data-lg-theme="ramadhan"] .ss-brand-sub { color: #fde68a !important; }
@@ -100750,7 +100747,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     border-right-color: rgba(212, 175, 55, 0.24) !important;
   }
   body[data-lg-theme="hariguru"] .ss-brand-icon {
-    background: linear-gradient(135deg, #d4af37 0%, #3730a3 130%) !important;
+    background: #21090c !important;
+    border-color: rgba(251, 191, 36, 0.65) !important;
     box-shadow: 0 6px 18px rgba(212, 175, 55, 0.36) !important;
   }
   body[data-lg-theme="hariguru"] .ss-brand-sub { color: #fde68a !important; }
@@ -107532,7 +107530,22 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   window.addEventListener("message", function(event) {
     if (event.origin !== window.location.origin) return;
     var data = event.data;
-    if (!data || !data.requestId) return;
+    if (!data) return;
+
+    if (data.type === "lg-brand-logo" && typeof data.logoUrl === "string") {
+      var nextLogo = data.logoUrl.trim();
+      if (nextLogo && (nextLogo.startsWith("/") || nextLogo.startsWith("https://"))) {
+        var logos = document.querySelectorAll(".lg-brand-logo-img");
+        for (var li = 0; li < logos.length; li++) {
+          logos[li].setAttribute("src", nextLogo);
+        }
+        var fav = document.querySelector('link[rel="icon"]');
+        if (fav) fav.setAttribute("href", nextLogo);
+      }
+      return;
+    }
+
+    if (!data.requestId) return;
 
     if (data.type === "lg-game-ai-questions-progress") {
       var prog = pendingRequests[data.requestId];
