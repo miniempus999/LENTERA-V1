@@ -601,12 +601,12 @@ export function saveKepsekExcelStore(store: KepsekExcelStore): void {
   }
 }
 
-export function downloadKepsekXlsx(
+function buildKepsekWorkbook(
   template: KepsekExcelTemplate,
   rows: string[][],
   schoolName?: string,
   leaderName?: string
-): void {
+): { wb: XLSX.WorkBook; fileName: string } {
   const safeSchool = (schoolName || "SATUAN PENDIDIKAN").toUpperCase();
   const sheetData: string[][] = [
     [template.title.toUpperCase()],
@@ -624,5 +624,26 @@ export function downloadKepsekXlsx(
   const sheetName = template.title.replace(/[:\\/?*\[\]]/g, " ").slice(0, 30) || "Data";
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const fileName = `${template.id}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  return { wb, fileName };
+}
+
+export function buildKepsekXlsxArrayBuffer(
+  template: KepsekExcelTemplate,
+  rows: string[][],
+  schoolName?: string,
+  leaderName?: string
+): { buffer: ArrayBuffer; fileName: string } {
+  const { wb, fileName } = buildKepsekWorkbook(template, rows, schoolName, leaderName);
+  const buffer = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+  return { buffer, fileName };
+}
+
+export function downloadKepsekXlsx(
+  template: KepsekExcelTemplate,
+  rows: string[][],
+  schoolName?: string,
+  leaderName?: string
+): void {
+  const { wb, fileName } = buildKepsekWorkbook(template, rows, schoolName, leaderName);
   XLSX.writeFile(wb, fileName);
 }

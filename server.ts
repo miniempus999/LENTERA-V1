@@ -101,6 +101,7 @@ interface StudentStored {
 const DATA_DIR = path.resolve(__dirname, ".data");
 const SCHOOLS_FILE = path.join(DATA_DIR, "schools.json");
 const SCHOOL_PROFILES_FILE = path.join(DATA_DIR, "school_profiles.json");
+const SCHOOL_DRIVE_FILE = path.join(DATA_DIR, "school_drive_settings.json");
 const STAFF_PROFILES_FILE = path.join(DATA_DIR, "staff_profiles.json");
 const LOCAL_USERS_FILE = path.join(DATA_DIR, "local_users.json");
 const STUDENTS_FILE = path.join(DATA_DIR, "students.json");
@@ -553,6 +554,161 @@ function saveSchoolProfiles(items: SchoolSharedProfileStored[]): void {
   fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmpFile, SCHOOL_PROFILES_FILE);
   syncLocalStoreToFirestore(SCHOOL_PROFILES_FILE, items);
+}
+
+interface SchoolDriveConfigStored {
+  schoolId: string;
+  scriptUrl: string;
+  secretToken: string;
+  rootFolderName: string;
+  rootFolderUrl: string;
+  enabled: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+const MAX_SCHOOL_DRIVE_HTML_BYTES = 5 * 1024 * 1024;
+const ALLOWED_APPS_SCRIPT_HOSTS = new Set([
+  "script.google.com",
+  "script.googleusercontent.com",
+]);
+
+function loadSchoolDriveConfigs(): SchoolDriveConfigStored[] {
+  try {
+    if (!fs.existsSync(SCHOOL_DRIVE_FILE)) return [];
+    const raw = fs.readFileSync(SCHOOL_DRIVE_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SchoolDriveConfigStored[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSchoolDriveConfigs(items: SchoolDriveConfigStored[]): void {
+  ensureDataDir();
+  const tmpFile = `${SCHOOL_DRIVE_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { encoding: "utf-8", mode: 0o600 });
+  fs.renameSync(tmpFile, SCHOOL_DRIVE_FILE);
+  syncLocalStoreToFirestore(SCHOOL_DRIVE_FILE, items);
+}
+
+function validateAppsScriptExecUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "https:") return null;
+    if (u.hostname.toLowerCase() !== "script.google.com") return null;
+    if (!/^\/macros\/s\/[A-Za-z0-9_-]+\/exec\/?$/.test(u.pathname)) return null;
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeDriveFolderName(raw: string, fallback = "Dokumen"): string {
+  const cleaned = String(raw || "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  return cleaned || fallback;
+}
+
+function sanitizeDriveFolderSegments(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((s) => sanitizeDriveFolderName(String(s || ""), ""))
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
+function maskAppsScriptUrl(url: string): string {
+  const m = url.match(/^(https:\/\/script\.google\.com\/macros\/s\/)([A-Za-z0-9_-]{4})([A-Za-z0-9_-]*)([A-Za-z0-9_-]{4})(\/exec\/?)$/);
+  if (!m) return "";
+  return `${m[1]}${m[2]}...${m[4]}${m[5]}`;
+}
+
+async function callSchoolAppsScript(
+  scriptUrl: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 25_000
+): Promise<Record<string, unknown>> {
+  const safeStartUrl = validateAppsScriptExecUrl(scriptUrl);
+  if (!safeStartUrl) {
+    throw new Error("URL Google Apps Script tidak valid (wajib https://script.google.com/macros/s/.../exec).");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let currentUrl = safeStartUrl;
+    let res = await fetch(currentUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload),
+      redirect: "manual",
+      signal: controller.signal,
+    });
+
+    // Follow Google Apps Script redirect chain safely (strict host allowlist)
+    let hops = 0;
+    while ([301, 302, 303, 307, 308].includes(res.status) && hops < 4) {
+      const location = res.headers.get("location");
+      if (!location) break;
+      const nextUrl = new URL(location, currentUrl);
+      if (
+        nextUrl.protocol !== "https:" ||
+        !ALLOWED_APPS_SCRIPT_HOSTS.has(nextUrl.hostname.toLowerCase())
+      ) {
+        throw new Error("Pengalihan URL Google Apps Script tidak diizinkan.");
+      }
+      currentUrl = nextUrl.toString();
+      res = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      hops++;
+    }
+
+    const rawText = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      throw new Error(
+        (parsed && typeof parsed.error === "string" && parsed.error) ||
+          `Google Drive Sekolah merespons HTTP ${res.status}. Pastikan akses Web App disetel ke "Anyone / Siapa saja".`
+      );
+    }
+
+    if (!parsed) {
+      throw new Error(
+        'Respons Google Apps Script bukan JSON. Pastikan kode terbaru sudah di-Deploy ulang sebagai Web App dengan akses "Anyone / Siapa saja".'
+      );
+    }
+
+    if (parsed.ok === false) {
+      throw new Error(
+        typeof parsed.error === "string"
+          ? parsed.error
+          : "Google Apps Script menolak permintaan."
+      );
+    }
+
+    return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Waktu koneksi ke Google Drive Sekolah habis. Coba ulangi beberapa saat lagi.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function loadStaffProfiles(): StaffProfileStored[] {
@@ -3521,6 +3677,307 @@ app.post("/api/school/identity", requireAdminOrSuperAdmin, (req, res) => {
     message: `Identitas bersama "${record.sekolah}" berhasil disimpan untuk seluruh akun sekolah ini.`,
     profile: record,
   });
+});
+
+// --- School-Shared Google Drive (Admin-Configured Apps Script Bridge) ---
+app.get("/api/school/drive/status", requireAuthorizedUser, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const isSuper = authUser.role === "superadmin";
+  const isAdmin = isSuper || authUser.role === "admin_sekolah";
+  const requestedSchoolId = isSuper ? normalizeSchoolId(req.query.schoolId) : "";
+  const effectiveSchoolId = (requestedSchoolId || authUser.schoolId || "").trim().toLowerCase();
+
+  const schoolRecord = effectiveSchoolId
+    ? loadSchools().find((s) => s.schoolId === effectiveSchoolId) || null
+    : null;
+  const profileRecord = effectiveSchoolId
+    ? loadSchoolProfiles().find((p) => p.schoolId === effectiveSchoolId) || null
+    : null;
+  const config = effectiveSchoolId
+    ? loadSchoolDriveConfigs().find((c) => c.schoolId === effectiveSchoolId) || null
+    : null;
+
+  const schools = isSuper
+    ? loadSchools()
+        .map((s) => ({ schoolId: s.schoolId, schoolName: s.schoolName }))
+        .sort((a, b) => a.schoolName.localeCompare(b.schoolName))
+    : undefined;
+
+  const defaultRootFolderName = sanitizeDriveFolderName(
+    `Lentera Guru - ${profileRecord?.sekolah || schoolRecord?.schoolName || effectiveSchoolId || "Sekolah"}`,
+    "Lentera Guru - Sekolah"
+  );
+
+  res.json({
+    ok: true,
+    schoolId: effectiveSchoolId,
+    schoolName: profileRecord?.sekolah || schoolRecord?.schoolName || "",
+    canConfigure: isAdmin,
+    configured: Boolean(config && config.scriptUrl && config.enabled),
+    enabled: Boolean(config?.enabled),
+    rootFolderName: config?.rootFolderName || defaultRootFolderName,
+    rootFolderUrl: config?.rootFolderUrl || "",
+    hasSecret: Boolean(config?.secretToken),
+    updatedAt: config?.updatedAt || "",
+    updatedBy: isAdmin ? config?.updatedBy || "" : "",
+    maskedScriptUrl: isAdmin && config?.scriptUrl ? maskAppsScriptUrl(config.scriptUrl) : "",
+    ...(schools ? { schools } : {}),
+  });
+});
+
+app.post("/api/school/drive/config", requireAdminOrSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const isSuper = authUser.role === "superadmin";
+  const schoolId = isSuper
+    ? normalizeSchoolId(req.body?.schoolId)
+    : (authUser.schoolId || "").trim().toLowerCase();
+
+  if (!schoolId || !SCHOOL_ID_PATTERN.test(schoolId)) {
+    res.status(400).json({
+      ok: false,
+      error: isSuper
+        ? "Pilih sekolah tujuan terlebih dahulu."
+        : "Akun Admin Sekolah belum terhubung ke ID sekolah yang valid.",
+    });
+    return;
+  }
+
+  const items = loadSchoolDriveConfigs();
+  const existing = items.find((c) => c.schoolId === schoolId) || null;
+
+  const rawScriptUrl = String(req.body?.scriptUrl || "").trim();
+  const effectiveScriptUrl = rawScriptUrl || existing?.scriptUrl || "";
+  const validatedUrl = validateAppsScriptExecUrl(effectiveScriptUrl);
+  if (!validatedUrl) {
+    res.status(400).json({
+      ok: false,
+      error: "URL Web App Google Apps Script tidak valid. Pastikan diawali https://script.google.com/macros/s/ dan diakhiri /exec.",
+    });
+    return;
+  }
+
+  const rawSecret = String(req.body?.secretToken || "").trim();
+  const effectiveSecret = rawSecret || existing?.secretToken || "";
+  if (effectiveSecret.length < 8 || effectiveSecret.length > 128) {
+    res.status(400).json({
+      ok: false,
+      error: "Kode rahasia penghubung wajib diisi minimal 8 karakter (samakan dengan di Google Apps Script).",
+    });
+    return;
+  }
+
+  const profileRecord = loadSchoolProfiles().find((p) => p.schoolId === schoolId) || null;
+  const schoolRecord = loadSchools().find((s) => s.schoolId === schoolId) || null;
+  const rootFolderName = sanitizeDriveFolderName(
+    String(
+      req.body?.rootFolderName ||
+        existing?.rootFolderName ||
+        `Lentera Guru - ${profileRecord?.sekolah || schoolRecord?.schoolName || schoolId}`
+    ),
+    "Lentera Guru - Sekolah"
+  );
+  const enabled = req.body?.enabled !== false;
+
+  let rootFolderUrl = existing?.rootFolderUrl || "";
+  try {
+    const pingRes = await callSchoolAppsScript(validatedUrl, {
+      action: "ping",
+      secret: effectiveSecret,
+      rootFolderName,
+    });
+    if (typeof pingRes.folderUrl === "string" && /^https:\/\/drive\.google\.com\//i.test(pingRes.folderUrl)) {
+      rootFolderUrl = pingRes.folderUrl;
+    }
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: `Koneksi ke Google Drive Sekolah belum berhasil: ${
+        err instanceof Error ? err.message : "Periksa kembali URL Web App dan kode rahasia."
+      }`,
+    });
+    return;
+  }
+
+  const record: SchoolDriveConfigStored = {
+    schoolId,
+    scriptUrl: validatedUrl,
+    secretToken: effectiveSecret,
+    rootFolderName,
+    rootFolderUrl,
+    enabled,
+    updatedAt: new Date().toISOString(),
+    updatedBy: authUser.email || authUser.username || authUser.uid,
+  };
+
+  const idx = items.findIndex((c) => c.schoolId === schoolId);
+  if (idx === -1) items.push(record);
+  else items[idx] = record;
+  saveSchoolDriveConfigs(items);
+
+  res.json({
+    ok: true,
+    message: `Google Drive Sekolah berhasil terhubung! Folder utama "${record.rootFolderName}" siap dipakai otomatis oleh seluruh guru.`,
+    status: {
+      schoolId: record.schoolId,
+      configured: record.enabled,
+      enabled: record.enabled,
+      rootFolderName: record.rootFolderName,
+      rootFolderUrl: record.rootFolderUrl,
+      hasSecret: true,
+      updatedAt: record.updatedAt,
+      updatedBy: record.updatedBy,
+      maskedScriptUrl: maskAppsScriptUrl(record.scriptUrl),
+    },
+  });
+});
+
+app.post("/api/school/drive/test", requireAdminOrSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const isSuper = authUser.role === "superadmin";
+  const schoolId = isSuper
+    ? normalizeSchoolId(req.body?.schoolId)
+    : (authUser.schoolId || "").trim().toLowerCase();
+
+  if (!schoolId || !SCHOOL_ID_PATTERN.test(schoolId)) {
+    res.status(400).json({ ok: false, error: "ID sekolah tidak valid." });
+    return;
+  }
+
+  const items = loadSchoolDriveConfigs();
+  const existing = items.find((c) => c.schoolId === schoolId) || null;
+  if (!existing) {
+    res.status(404).json({ ok: false, error: "Google Drive Sekolah belum diatur." });
+    return;
+  }
+
+  try {
+    const pingRes = await callSchoolAppsScript(existing.scriptUrl, {
+      action: "ping",
+      secret: existing.secretToken,
+      rootFolderName: existing.rootFolderName,
+    });
+    if (typeof pingRes.folderUrl === "string" && /^https:\/\/drive\.google\.com\//i.test(pingRes.folderUrl)) {
+      existing.rootFolderUrl = pingRes.folderUrl;
+      existing.updatedAt = new Date().toISOString();
+      saveSchoolDriveConfigs(items);
+    }
+    res.json({
+      ok: true,
+      message: `Koneksi Google Drive Sekolah aktif (${existing.rootFolderName}).`,
+      rootFolderUrl: existing.rootFolderUrl,
+      rootFolderName: existing.rootFolderName,
+    });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Tes koneksi Google Drive Sekolah gagal.",
+    });
+  }
+});
+
+app.delete("/api/school/drive/config", requireAdminOrSuperAdmin, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const isSuper = authUser.role === "superadmin";
+  const schoolId = isSuper
+    ? normalizeSchoolId(req.query.schoolId || req.body?.schoolId)
+    : (authUser.schoolId || "").trim().toLowerCase();
+
+  if (!schoolId || !SCHOOL_ID_PATTERN.test(schoolId)) {
+    res.status(400).json({ ok: false, error: "ID sekolah tidak valid." });
+    return;
+  }
+
+  const items = loadSchoolDriveConfigs();
+  const filtered = items.filter((c) => c.schoolId !== schoolId);
+  if (filtered.length === items.length) {
+    res.status(404).json({ ok: false, error: "Koneksi Google Drive Sekolah tidak ditemukan." });
+    return;
+  }
+  saveSchoolDriveConfigs(filtered);
+  res.json({ ok: true, message: "Koneksi Google Drive Sekolah berhasil diputus." });
+});
+
+app.post("/api/school/drive/upload", requireAuthorizedUser, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const schoolId = (authUser.schoolId || "").trim().toLowerCase();
+  if (!schoolId) {
+    res.status(400).json({
+      ok: false,
+      error: "Akun Anda belum terhubung ke sekolah mana pun.",
+    });
+    return;
+  }
+
+  const config = loadSchoolDriveConfigs().find((c) => c.schoolId === schoolId && c.enabled);
+  if (!config) {
+    res.status(404).json({
+      ok: false,
+      code: "SCHOOL_DRIVE_NOT_CONFIGURED",
+      error: "Google Drive Sekolah belum diaktifkan oleh Admin Sekolah.",
+    });
+    return;
+  }
+
+  const title = sanitizeDriveFolderName(String(req.body?.title || "Dokumen"), "Dokumen");
+  const htmlContent = String(req.body?.htmlContent || "");
+  if (!htmlContent.trim()) {
+    res.status(400).json({ ok: false, error: "Isi dokumen kosong." });
+    return;
+  }
+  if (Buffer.byteLength(htmlContent, "utf8") > MAX_SCHOOL_DRIVE_HTML_BYTES) {
+    res.status(413).json({
+      ok: false,
+      error: "Ukuran dokumen terlalu besar untuk diunggah otomatis (maksimal 5 MB).",
+    });
+    return;
+  }
+
+  const folders = sanitizeDriveFolderSegments(req.body?.folders);
+  const uploader = authUser.username || authUser.email || "Guru";
+
+  try {
+    const result = await callSchoolAppsScript(
+      config.scriptUrl,
+      {
+        action: "upload",
+        secret: config.secretToken,
+        rootFolderName: config.rootFolderName,
+        folders,
+        fileName: title.toLowerCase().endsWith(".doc") ? title : `${title}.doc`,
+        htmlContent,
+        uploadedBy: uploader,
+      },
+      35_000
+    );
+
+    const fileUrl =
+      typeof result.fileUrl === "string" && /^https:\/\/drive\.google\.com\//i.test(result.fileUrl)
+        ? result.fileUrl
+        : typeof result.fileUrl === "string" && /^https:\/\/docs\.google\.com\//i.test(result.fileUrl)
+          ? result.fileUrl
+          : "";
+    const folderUrl =
+      typeof result.folderUrl === "string" && /^https:\/\/drive\.google\.com\//i.test(result.folderUrl)
+        ? result.folderUrl
+        : config.rootFolderUrl;
+    const folderPath = [config.rootFolderName, ...folders].join(" / ");
+
+    res.json({
+      ok: true,
+      fileId: typeof result.fileId === "string" ? result.fileId : "",
+      fileUrl,
+      folderUrl,
+      folderPath,
+      rootFolderName: config.rootFolderName,
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: `Gagal mengunggah ke Google Drive Sekolah: ${
+        err instanceof Error ? err.message : "Terjadi kendala koneksi."
+      }`,
+    });
+  }
 });
 
 app.get("/api/me/staff-profile", requireAuthorizedUser, (req, res) => {
