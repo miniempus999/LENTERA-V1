@@ -722,9 +722,17 @@ export default function App() {
     let firebaseAuthDone = false;
     let localRestored = false;
 
+    const authSafetyTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      localRestoreDone = true;
+      firebaseAuthDone = true;
+      setAuthChecking(false);
+    }, 7000);
+
     const finishAuthCheckIfReady = () => {
       if (cancelled) return;
       if (localRestoreDone && (firebaseAuthDone || localRestored)) {
+        window.clearTimeout(authSafetyTimer);
         setAuthChecking(false);
       }
     };
@@ -768,6 +776,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(authSafetyTimer);
       unsubscribe();
     };
   }, [verifyAndApplyUser, notify]);
