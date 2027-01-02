@@ -30,6 +30,16 @@ import {
   X,
 } from "lucide-react";
 import {
+  DEFAULT_PUBLIC_SYSTEM_STATUS,
+  fetchPublicSystemStatus,
+  FORCE_LOGOUT_ERROR_CODES,
+  type PublicSystemStatus,
+} from "./utils/superAdminControls";
+import {
+  GlobalBroadcastBanner,
+  MaintenanceScreen,
+} from "./components/SystemBannerAndMaintenance";
+import {
   DEFAULT_IDENTITY,
   DEFAULT_SELECTED_DOCS,
   DEFAULT_STAMP_POS,
@@ -292,6 +302,22 @@ export default function App() {
   const [signingInLocal, setSigningInLocal] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [systemStatus, setSystemStatus] = useState<PublicSystemStatus>(DEFAULT_PUBLIC_SYSTEM_STATUS);
+  useEffect(() => {
+    let cancelled = false;
+    const syncStatus = async () => {
+      const next = await fetchPublicSystemStatus();
+      if (!cancelled && next) setSystemStatus(next);
+    };
+    void syncStatus();
+    const timer = window.setInterval(() => {
+      void syncStatus();
+    }, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
   const [accessToken, setAccessToken] = useState<string>("");
   const [localToken, setLocalToken] = useState<string>("");
   const [studentPortalOpen, setStudentPortalOpen] = useState<boolean>(() => {
@@ -853,7 +879,7 @@ export default function App() {
         const token = await getAuthToken();
         if (!token || cancelled) return;
         latestAuthTokenRef.current = token;
-        await fetch("/api/presence/heartbeat", {
+        const hbRes = await fetch("/api/presence/heartbeat", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -861,6 +887,22 @@ export default function App() {
           },
           body: "{}",
         });
+        if (hbRes.status === 403) {
+          const hbData = (await hbRes.json().catch(() => ({}))) as {
+            code?: string;
+            error?: string;
+          };
+          if (hbData.code && FORCE_LOGOUT_ERROR_CODES.has(hbData.code)) {
+            if (hbData.code === "MAINTENANCE_MODE") {
+              const latest = await fetchPublicSystemStatus();
+              if (latest) setSystemStatus(latest);
+            } else {
+              handleAuthExpired(
+                hbData.error || "Sesi Anda diakhiri oleh SuperAdmin."
+              );
+            }
+          }
+        }
       } catch {
         // Silent retry on next interval
       } finally {
@@ -2402,6 +2444,18 @@ export default function App() {
     );
   }
 
+  if (systemStatus.maintenanceMode.enabled && googleUser.role !== "superadmin") {
+    return (
+      <>
+        <MaintenanceScreen
+          maintenance={systemStatus.maintenanceMode}
+          onLogout={() => void handleSignOut()}
+        />
+        <ToastStack toasts={toasts} />
+      </>
+    );
+  }
+
   const handleSaveCbtResult = async (
     payload: Omit<SoalAttemptRecord, "id" | "submittedAt" | "createdBy">
   ): Promise<boolean> => {
@@ -2699,6 +2753,12 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        <GlobalBroadcastBanner
+          broadcast={systemStatus.broadcast}
+          maintenanceActive={systemStatus.maintenanceMode.enabled}
+          isSuperAdmin={googleUser.role === "superadmin"}
+        />
 
         <main className="no-print flex-1 p-5 sm:p-8 lg:px-10 lg:py-10 pb-20">
           <DashboardSection
@@ -3069,6 +3129,13 @@ export default function App() {
 
         {/* Main Content */}
         <main className="no-print min-w-0 p-5 sm:p-8 lg:px-10 lg:py-9 pb-20">
+          <div className="mb-4">
+            <GlobalBroadcastBanner
+              broadcast={systemStatus.broadcast}
+              maintenanceActive={systemStatus.maintenanceMode.enabled}
+              isSuperAdmin={googleUser.role === "superadmin"}
+            />
+          </div>
           {isRefleksiWorkspace && (
             <RefleksiWorkspaceSection
               subView={section === "refleksi_arsip" ? "arsip" : "tulis"}

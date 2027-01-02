@@ -62,6 +62,7 @@ interface LocalUserStored {
 interface LocalSession {
   token: string;
   username: string;
+  createdAtMs?: number;
   expiresAt: number;
 }
 
@@ -119,6 +120,7 @@ const CBT_LIVE_FILE = path.join(DATA_DIR, "cbt_live.json");
 const CUSTOM_MODELS_FILE = path.join(DATA_DIR, "custom_models.json");
 const PJOK_VIDEO_NARRATIONS_FILE = path.join(DATA_DIR, "pjok_video_narrations.json");
 const USER_PRESENCE_FILE = path.join(DATA_DIR, "user_presence.json");
+const SUPERADMIN_CONTROLS_FILE = path.join(DATA_DIR, "superadmin_controls.json");
 const PRESENCE_ONLINE_TTL_MS = 90_000;
 const PRESENCE_PERSIST_THROTTLE_MS = 20_000;
 const PRESENCE_MAX_ENTRIES = 500;
@@ -1214,8 +1216,304 @@ function pruneExpiredSessions(): void {
 interface AuthCheckResult {
   ok: boolean;
   status?: number;
+  code?: string;
   error?: string;
   user?: VerifiedUser;
+}
+
+interface AccountApprovalStored {
+  key: string;
+  kind: "google" | "local";
+  identifier: string;
+  nama: string;
+  role: "guru" | "kepsek" | "admin_sekolah";
+  schoolId: string;
+  schoolName: string;
+  requestedBy: string;
+  requestedAt: string;
+  status: "pending" | "approved" | "rejected";
+  decidedBy?: string;
+  decidedAt?: string;
+}
+
+interface SuperAdminControlsStored {
+  id: "global";
+  requireSuperAdminApproval: boolean;
+  frozenSchools: string[];
+  frozenAccounts: string[];
+  forceLogoutAtByAccount: Record<string, string>;
+  forceLogoutAtBySchool: Record<string, string>;
+  maintenanceMode: {
+    enabled: boolean;
+    message: string;
+    updatedAt: string;
+    updatedBy: string;
+  };
+  broadcast: {
+    enabled: boolean;
+    title: string;
+    message: string;
+    tone: "info" | "warning" | "success";
+    updatedAt: string;
+    updatedBy: string;
+  };
+  approvals: AccountApprovalStored[];
+  updatedAt: string;
+}
+
+const DEFAULT_MAINTENANCE_MSG =
+  "Sistem sedang dalam pemeliharaan sebentar oleh SuperAdmin. Silakan coba kembali beberapa menit lagi.";
+
+function createDefaultControls(): SuperAdminControlsStored {
+  return {
+    id: "global",
+    requireSuperAdminApproval: true,
+    frozenSchools: [],
+    frozenAccounts: [],
+    forceLogoutAtByAccount: {},
+    forceLogoutAtBySchool: {},
+    maintenanceMode: {
+      enabled: false,
+      message: DEFAULT_MAINTENANCE_MSG,
+      updatedAt: "",
+      updatedBy: "",
+    },
+    broadcast: {
+      enabled: false,
+      title: "",
+      message: "",
+      tone: "info",
+      updatedAt: "",
+      updatedBy: "",
+    },
+    approvals: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+let controlsCache: SuperAdminControlsStored | null = null;
+let lastControlsCloudFetchMs = 0;
+
+function normalizeControls(raw: unknown): SuperAdminControlsStored {
+  const base = createDefaultControls();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Partial<SuperAdminControlsStored>;
+  const approvals = Array.isArray(r.approvals)
+    ? r.approvals
+        .filter((a): a is AccountApprovalStored => Boolean(a && typeof a === "object" && a.key && a.identifier))
+        .slice(0, 300)
+    : [];
+  const tone =
+    r.broadcast?.tone === "warning" || r.broadcast?.tone === "success"
+      ? r.broadcast.tone
+      : "info";
+  return {
+    id: "global",
+    requireSuperAdminApproval:
+      typeof r.requireSuperAdminApproval === "boolean" ? r.requireSuperAdminApproval : true,
+    frozenSchools: Array.isArray(r.frozenSchools)
+      ? Array.from(new Set(r.frozenSchools.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
+      : [],
+    frozenAccounts: Array.isArray(r.frozenAccounts)
+      ? Array.from(new Set(r.frozenAccounts.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
+      : [],
+    forceLogoutAtByAccount:
+      r.forceLogoutAtByAccount && typeof r.forceLogoutAtByAccount === "object"
+        ? (r.forceLogoutAtByAccount as Record<string, string>)
+        : {},
+    forceLogoutAtBySchool:
+      r.forceLogoutAtBySchool && typeof r.forceLogoutAtBySchool === "object"
+        ? (r.forceLogoutAtBySchool as Record<string, string>)
+        : {},
+    maintenanceMode: {
+      enabled: Boolean(r.maintenanceMode?.enabled),
+      message:
+        typeof r.maintenanceMode?.message === "string" && r.maintenanceMode.message.trim()
+          ? r.maintenanceMode.message.trim().slice(0, 400)
+          : DEFAULT_MAINTENANCE_MSG,
+      updatedAt: typeof r.maintenanceMode?.updatedAt === "string" ? r.maintenanceMode.updatedAt : "",
+      updatedBy: typeof r.maintenanceMode?.updatedBy === "string" ? r.maintenanceMode.updatedBy : "",
+    },
+    broadcast: {
+      enabled: Boolean(r.broadcast?.enabled),
+      title: typeof r.broadcast?.title === "string" ? r.broadcast.title.trim().slice(0, 100) : "",
+      message: typeof r.broadcast?.message === "string" ? r.broadcast.message.trim().slice(0, 500) : "",
+      tone,
+      updatedAt: typeof r.broadcast?.updatedAt === "string" ? r.broadcast.updatedAt : "",
+      updatedBy: typeof r.broadcast?.updatedBy === "string" ? r.broadcast.updatedBy : "",
+    },
+    approvals,
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : new Date().toISOString(),
+  };
+}
+
+function loadSuperAdminControls(): SuperAdminControlsStored {
+  if (controlsCache) return controlsCache;
+  try {
+    if (fs.existsSync(SUPERADMIN_CONTROLS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SUPERADMIN_CONTROLS_FILE, "utf-8"));
+      const item = Array.isArray(parsed) ? parsed[0] : parsed;
+      controlsCache = normalizeControls(item);
+      return controlsCache;
+    }
+  } catch {
+    // Fallback to defaults if file corrupt
+  }
+  controlsCache = createDefaultControls();
+  return controlsCache;
+}
+
+function saveSuperAdminControls(next: SuperAdminControlsStored): SuperAdminControlsStored {
+  const normalized = normalizeControls({
+    ...next,
+    id: "global",
+    updatedAt: new Date().toISOString(),
+  });
+  controlsCache = normalized;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  const tmpFile = `${SUPERADMIN_CONTROLS_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify([normalized], null, 2), { encoding: "utf-8", mode: 0o600 });
+  fs.renameSync(tmpFile, SUPERADMIN_CONTROLS_FILE);
+  syncLocalStoreToFirestore(SUPERADMIN_CONTROLS_FILE, [normalized]);
+  return normalized;
+}
+
+async function refreshControlsFromFirestore(): Promise<SuperAdminControlsStored> {
+  const now = Date.now();
+  if (now - lastControlsCloudFetchMs < 10_000) {
+    return loadSuperAdminControls();
+  }
+  lastControlsCloudFetchMs = now;
+  const remoteDocs = await fetchCollectionFromFirestore("superadmin_controls");
+  if (!remoteDocs || remoteDocs.length === 0) {
+    return loadSuperAdminControls();
+  }
+  const remote = normalizeControls(remoteDocs.find((d) => d.id === "global") || remoteDocs[0]);
+  const local = loadSuperAdminControls();
+  const remoteMs = Date.parse(remote.updatedAt || "") || 0;
+  const localMs = Date.parse(local.updatedAt || "") || 0;
+  if (remoteMs > localMs) {
+    controlsCache = remote;
+    try {
+      const tmpFile = `${SUPERADMIN_CONTROLS_FILE}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify([remote], null, 2), { encoding: "utf-8", mode: 0o600 });
+      fs.renameSync(tmpFile, SUPERADMIN_CONTROLS_FILE);
+    } catch {
+      // ignore local cache write error
+    }
+    return remote;
+  }
+  return local;
+}
+
+function makeControlAccountKey(kind: "google" | "local", identifier: string): string {
+  return `${kind}:${identifier.trim().toLowerCase()}`;
+}
+
+function decodeJwtAuthTimeMs(idToken: string): number {
+  try {
+    const parts = idToken.split(".");
+    if (parts.length !== 3) return 0;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8")) as {
+      auth_time?: number;
+      iat?: number;
+    };
+    const sec = Number(payload.auth_time || payload.iat || 0);
+    return Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function kickLocalSessionsForAccount(username: string): void {
+  const clean = username.trim().toLowerCase();
+  for (const [tok, sess] of localSessions.entries()) {
+    if (sess.username === clean) localSessions.delete(tok);
+  }
+}
+
+function kickLocalSessionsForSchool(schoolId: string): void {
+  const cleanSchoolId = schoolId.trim().toLowerCase();
+  const users = loadLocalUsers();
+  const affected = new Set(
+    users
+      .filter((u) => (u.schoolId || "").trim().toLowerCase() === cleanSchoolId && u.role !== "superadmin")
+      .map((u) => u.username)
+  );
+  for (const [tok, sess] of localSessions.entries()) {
+    if (affected.has(sess.username)) localSessions.delete(tok);
+  }
+}
+
+function checkControlBlock(params: {
+  role: UserRole;
+  accountKey: string;
+  email?: string;
+  schoolId?: string;
+  sessionIssuedAtMs?: number;
+}): { code: string; error: string } | null {
+  const isBootstrapSuper =
+    params.email ? SUPER_ADMIN_EMAILS.has(params.email.trim().toLowerCase()) : false;
+  if (isBootstrapSuper || params.role === "superadmin") {
+    return null;
+  }
+  const controls = loadSuperAdminControls();
+  if (controls.maintenanceMode.enabled) {
+    return {
+      code: "MAINTENANCE_MODE",
+      error: controls.maintenanceMode.message || DEFAULT_MAINTENANCE_MSG,
+    };
+  }
+  const cleanKey = params.accountKey.trim().toLowerCase();
+  if (controls.frozenAccounts.includes(cleanKey)) {
+    return {
+      code: "ACCOUNT_FROZEN",
+      error: "Akun Anda sedang dibekukan oleh SuperAdmin.",
+    };
+  }
+  const cleanSchoolId = (params.schoolId || "").trim().toLowerCase();
+  if (cleanSchoolId && controls.frozenSchools.includes(cleanSchoolId)) {
+    return {
+      code: "SCHOOL_FROZEN",
+      error: "Akses sekolah Anda sedang dibekukan sementara oleh SuperAdmin.",
+    };
+  }
+  if (cleanKey.startsWith("google:")) {
+    const approval = controls.approvals.find((a) => a.key === cleanKey);
+    if (approval?.status === "pending") {
+      return {
+        code: "PENDING_APPROVAL",
+        error: "Akun Google Anda sedang menunggu ACC SuperAdmin.",
+      };
+    }
+    if (approval?.status === "rejected") {
+      return {
+        code: "REJECTED_APPROVAL",
+        error: "Pengajuan akses akun Google Anda ditolak oleh SuperAdmin.",
+      };
+    }
+  }
+  if (params.sessionIssuedAtMs && params.sessionIssuedAtMs > 0) {
+    const accKickMs = Date.parse(controls.forceLogoutAtByAccount[cleanKey] || "") || 0;
+    if (accKickMs > 0 && params.sessionIssuedAtMs < accKickMs) {
+      return {
+        code: "FORCE_LOGOUT",
+        error: "Sesi Anda diakhiri oleh SuperAdmin. Silakan masuk kembali.",
+      };
+    }
+    if (cleanSchoolId) {
+      const schKickMs = Date.parse(controls.forceLogoutAtBySchool[cleanSchoolId] || "") || 0;
+      if (schKickMs > 0 && params.sessionIssuedAtMs < schKickMs) {
+        return {
+          code: "FORCE_LOGOUT",
+          error: "Sesi sekolah Anda diakhiri oleh SuperAdmin. Silakan masuk kembali.",
+        };
+      }
+    }
+  }
+  return null;
 }
 
 const STAFF_SYNTHETIC_SUFFIX = "@guru.lentera.local";
@@ -1328,6 +1626,24 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
       };
     }
 
+    const block = checkControlBlock({
+      role: record.role,
+      accountKey: makeControlAccountKey("local", record.username),
+      schoolId: record.schoolId,
+      sessionIssuedAtMs: session.createdAtMs || 0,
+    });
+    if (block) {
+      if (block.code === "ACCOUNT_FROZEN" || block.code === "SCHOOL_FROZEN" || block.code === "FORCE_LOGOUT") {
+        localSessions.delete(token);
+      }
+      return {
+        ok: false,
+        status: 403,
+        code: block.code,
+        error: block.error,
+      };
+    }
+
     return {
       ok: true,
       user: {
@@ -1436,6 +1752,22 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
               ? "kepsek"
               : "guru";
 
+      const resolvedSchoolId = (docData.fields?.schoolId?.stringValue || "").trim();
+      const block = checkControlBlock({
+        role,
+        accountKey: makeControlAccountKey("local", username),
+        schoolId: resolvedSchoolId,
+        sessionIssuedAtMs: decodeJwtAuthTimeMs(token),
+      });
+      if (block) {
+        return {
+          ok: false,
+          status: 403,
+          code: block.code,
+          error: block.error,
+        };
+      }
+
       return {
         ok: true,
         user: {
@@ -1444,7 +1776,7 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
           username,
           name: docData.fields?.nama?.stringValue || username,
           role,
-          schoolId: (docData.fields?.schoolId?.stringValue || "").trim(),
+          schoolId: resolvedSchoolId,
           schoolName: (docData.fields?.schoolName?.stringValue || "").trim(),
           provider: "local",
           idToken: token,
@@ -1549,6 +1881,23 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
             ? "kepsek"
             : "guru";
 
+    const resolvedSchoolId = (docData.fields?.schoolId?.stringValue || "").trim();
+    const block = checkControlBlock({
+      role,
+      accountKey: makeControlAccountKey("google", decoded.email),
+      email: decoded.email,
+      schoolId: resolvedSchoolId,
+      sessionIssuedAtMs: decodeJwtAuthTimeMs(token),
+    });
+    if (block) {
+      return {
+        ok: false,
+        status: 403,
+        code: block.code,
+        error: block.error,
+      };
+    }
+
     return {
       ok: true,
       user: {
@@ -1556,7 +1905,7 @@ async function verifyAuthorizedUser(req: express.Request): Promise<AuthCheckResu
         email: decoded.email,
         name: docData.fields?.nama?.stringValue || decoded.name,
         role,
-        schoolId: (docData.fields?.schoolId?.stringValue || "").trim(),
+        schoolId: resolvedSchoolId,
         schoolName: (docData.fields?.schoolName?.stringValue || "").trim(),
         provider: "google",
         idToken: token,
@@ -1580,6 +1929,7 @@ async function requireAuthorizedUser(
   if (!result.ok || !result.user) {
     res.status(result.status || 401).json({
       ok: false,
+      ...(result.code ? { code: result.code } : {}),
       error: result.error || "Akses ditolak.",
     });
     return;
@@ -2889,6 +3239,20 @@ app.post("/api/auth/login", (req, res) => {
     return;
   }
 
+  const loginBlock = checkControlBlock({
+    role: user.role,
+    accountKey: makeControlAccountKey("local", user.username),
+    schoolId: user.schoolId,
+  });
+  if (loginBlock) {
+    res.status(403).json({
+      ok: false,
+      code: loginBlock.code,
+      error: loginBlock.error,
+    });
+    return;
+  }
+
   clearLoginFails(ipRateKey);
   clearLoginFails(userRateKey);
   pruneExpiredSessions();
@@ -2896,6 +3260,7 @@ app.post("/api/auth/login", (req, res) => {
   localSessions.set(token, {
     token,
     username: user.username,
+    createdAtMs: Date.now(),
     expiresAt: Date.now() + SESSION_TTL_MS,
   });
   setLocalSessionCookie(res, token);
@@ -2952,6 +3317,23 @@ app.get("/api/auth/me", (req, res) => {
       error: !record
         ? "Akun Anda telah dihapus oleh SuperAdmin."
         : "Akses akun Anda sedang dinonaktifkan oleh SuperAdmin.",
+    });
+    return;
+  }
+
+  const meBlock = checkControlBlock({
+    role: record.role,
+    accountKey: makeControlAccountKey("local", record.username),
+    schoolId: record.schoolId,
+    sessionIssuedAtMs: session.createdAtMs || 0,
+  });
+  if (meBlock) {
+    localSessions.delete(token);
+    clearLocalSessionCookie(res);
+    res.status(403).json({
+      ok: false,
+      code: meBlock.code,
+      error: meBlock.error,
     });
     return;
   }
@@ -3803,6 +4185,7 @@ app.post("/api/admin/local-users", requireAdminOrSuperAdmin, (req, res) => {
     saveLocalUsers(users);
     res.json({
       ok: true,
+      pendingApproval: false,
       message: `Akun "${username}" berhasil dibuat.`,
       user: sanitizeLocalUser(created),
     });
@@ -7314,6 +7697,352 @@ app.get("/api/admin/presence", requireSuperAdmin, async (_req, res) => {
       totalCount,
     },
     users,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SuperAdmin Over-Power Controls: Approval Queue (✓/✗), Freeze, Kick, Policy, Maintenance, Broadcast
+// ---------------------------------------------------------------------------
+
+// Public status (no PII, no secrets) for maintenance screen, broadcast banner, and Admin Sekolah policy
+app.get("/api/system/status", async (_req, res) => {
+  const controls = await refreshControlsFromFirestore();
+  res.json({
+    ok: true,
+    requireSuperAdminApproval: controls.requireSuperAdminApproval,
+    maintenanceMode: controls.maintenanceMode,
+    broadcast: controls.broadcast,
+  });
+});
+
+// SuperAdmin: Read full control state
+app.get("/api/admin/controls", requireSuperAdmin, async (_req, res) => {
+  const controls = await refreshControlsFromFirestore();
+  res.json({ ok: true, controls });
+});
+
+// SuperAdmin: Toggle whether accounts created by Admin Sekolah require ACC
+app.post("/api/admin/controls/policy", requireSuperAdmin, async (req, res) => {
+  const controls = await refreshControlsFromFirestore();
+  const requireSuperAdminApproval = Boolean(req.body?.requireSuperAdminApproval);
+  const saved = saveSuperAdminControls({
+    ...controls,
+    requireSuperAdminApproval,
+  });
+  res.json({
+    ok: true,
+    message: requireSuperAdminApproval
+      ? "Kebijakan aktif: akun baru dari Admin Sekolah wajib ACC SuperAdmin."
+      : "Kebijakan nonaktif: Admin Sekolah dapat langsung mengaktifkan akun baru.",
+    controls: saved,
+  });
+});
+
+// SuperAdmin: Toggle Global Maintenance Mode
+app.post("/api/admin/controls/maintenance", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const controls = await refreshControlsFromFirestore();
+  const enabled = Boolean(req.body?.enabled);
+  const rawMsg = String(req.body?.message || "").trim().slice(0, 400);
+  const message = rawMsg || DEFAULT_MAINTENANCE_MSG;
+  const saved = saveSuperAdminControls({
+    ...controls,
+    maintenanceMode: {
+      enabled,
+      message,
+      updatedAt: new Date().toISOString(),
+      updatedBy: authUser.email || authUser.username || authUser.uid,
+    },
+  });
+  res.json({
+    ok: true,
+    message: enabled
+      ? "Mode Maintenance aktif. Hanya SuperAdmin yang dapat mengakses aplikasi."
+      : "Mode Maintenance dinonaktifkan. Semua sekolah dapat mengakses kembali.",
+    controls: saved,
+  });
+});
+
+// SuperAdmin: Publish or clear Global Broadcast Banner
+app.post("/api/admin/controls/broadcast", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const controls = await refreshControlsFromFirestore();
+  const enabled = Boolean(req.body?.enabled);
+  const title = String(req.body?.title || "").trim().slice(0, 100);
+  const message = String(req.body?.message || "").trim().slice(0, 500);
+  const rawTone = String(req.body?.tone || "info");
+  const tone: "info" | "warning" | "success" =
+    rawTone === "warning" || rawTone === "success" ? rawTone : "info";
+  if (enabled && !message) {
+    res.status(400).json({ ok: false, error: "Isi pesan pengumuman wajib diisi." });
+    return;
+  }
+  const saved = saveSuperAdminControls({
+    ...controls,
+    broadcast: {
+      enabled,
+      title,
+      message,
+      tone,
+      updatedAt: new Date().toISOString(),
+      updatedBy: authUser.email || authUser.username || authUser.uid,
+    },
+  });
+  res.json({
+    ok: true,
+    message: enabled
+      ? "Pengumuman global dikirim ke layar semua sekolah."
+      : "Pengumuman global disembunyikan.",
+    controls: saved,
+  });
+});
+
+// SuperAdmin: Freeze or unfreeze an entire school instantly (with force logout)
+app.post("/api/admin/controls/freeze-school", requireSuperAdmin, async (req, res) => {
+  const schoolId = normalizeSchoolId(req.body?.schoolId);
+  const frozen = Boolean(req.body?.frozen);
+  if (!schoolId || !SCHOOL_ID_PATTERN.test(schoolId)) {
+    res.status(400).json({ ok: false, error: "ID sekolah tidak valid." });
+    return;
+  }
+  if (frozen && schoolId === SUPER_ADMIN_SCHOOL_ID) {
+    res.status(400).json({ ok: false, error: "Sekolah pusat SuperAdmin tidak dapat dibekukan." });
+    return;
+  }
+  const controls = await refreshControlsFromFirestore();
+  const nextFrozen = new Set(controls.frozenSchools);
+  const nextLogout = { ...controls.forceLogoutAtBySchool };
+  if (frozen) {
+    nextFrozen.add(schoolId);
+    nextLogout[schoolId] = new Date().toISOString();
+    kickLocalSessionsForSchool(schoolId);
+  } else {
+    nextFrozen.delete(schoolId);
+  }
+  const saved = saveSuperAdminControls({
+    ...controls,
+    frozenSchools: Array.from(nextFrozen),
+    forceLogoutAtBySchool: nextLogout,
+  });
+  res.json({
+    ok: true,
+    message: frozen
+      ? `Sekolah "${schoolId}" dibekukan dan semua sesi aktifnya dihentikan.`
+      : `Akses sekolah "${schoolId}" dibuka kembali.`,
+    controls: saved,
+  });
+});
+
+// SuperAdmin: Freeze or unfreeze a single account instantly (with force logout)
+app.post("/api/admin/controls/freeze-account", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const accountKey = String(req.body?.accountKey || "").trim().toLowerCase();
+  const frozen = Boolean(req.body?.frozen);
+  if (!/^(google|local):.{2,120}$/.test(accountKey)) {
+    res.status(400).json({ ok: false, error: "Identitas akun tidak valid." });
+    return;
+  }
+  const ownKey =
+    authUser.provider === "local" && authUser.username
+      ? makeControlAccountKey("local", authUser.username)
+      : makeControlAccountKey("google", authUser.email);
+  if (frozen && accountKey === ownKey) {
+    res.status(400).json({ ok: false, error: "Anda tidak dapat membekukan akun sendiri." });
+    return;
+  }
+  if (accountKey.startsWith("google:") && frozen) {
+    const email = accountKey.slice(7);
+    if (SUPER_ADMIN_EMAILS.has(email)) {
+      res.status(400).json({ ok: false, error: "Akun SuperAdmin utama tidak dapat dibekukan." });
+      return;
+    }
+  }
+  const controls = await refreshControlsFromFirestore();
+  const nextFrozen = new Set(controls.frozenAccounts);
+  const nextLogout = { ...controls.forceLogoutAtByAccount };
+  if (frozen) {
+    nextFrozen.add(accountKey);
+    nextLogout[accountKey] = new Date().toISOString();
+    if (accountKey.startsWith("local:")) {
+      kickLocalSessionsForAccount(accountKey.slice(6));
+    }
+  } else {
+    nextFrozen.delete(accountKey);
+  }
+  const saved = saveSuperAdminControls({
+    ...controls,
+    frozenAccounts: Array.from(nextFrozen),
+    forceLogoutAtByAccount: nextLogout,
+  });
+  res.json({
+    ok: true,
+    message: frozen
+      ? "Akun berhasil dibekukan dan sesi aktifnya dihentikan."
+      : "Pembekuan akun dicabut.",
+    controls: saved,
+  });
+});
+
+// SuperAdmin: Force logout active session of an account without permanently freezing it
+app.post("/api/admin/controls/kick", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const accountKey = String(req.body?.accountKey || "").trim().toLowerCase();
+  if (!/^(google|local):.{2,120}$/.test(accountKey)) {
+    res.status(400).json({ ok: false, error: "Identitas akun tidak valid." });
+    return;
+  }
+  const ownKey =
+    authUser.provider === "local" && authUser.username
+      ? makeControlAccountKey("local", authUser.username)
+      : makeControlAccountKey("google", authUser.email);
+  if (accountKey === ownKey) {
+    res.status(400).json({ ok: false, error: "Tidak dapat memaksa logout akun sendiri." });
+    return;
+  }
+  const controls = await refreshControlsFromFirestore();
+  const nextLogout = {
+    ...controls.forceLogoutAtByAccount,
+    [accountKey]: new Date().toISOString(),
+  };
+  if (accountKey.startsWith("local:")) {
+    kickLocalSessionsForAccount(accountKey.slice(6));
+  }
+  const saved = saveSuperAdminControls({
+    ...controls,
+    forceLogoutAtByAccount: nextLogout,
+  });
+  res.json({
+    ok: true,
+    message: "Sesi aktif akun berhasil diputus (paksa logout).",
+    controls: saved,
+  });
+});
+
+// Admin Sekolah / SuperAdmin: Submit an account for SuperAdmin ACC (✓ / ✗)
+app.post("/api/admin/approvals/submit", requireAdminOrSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const isSuper = authUser.role === "superadmin";
+  const kind: "google" | "local" = req.body?.kind === "local" ? "local" : "google";
+  if (kind !== "google") {
+    res.json({
+      ok: true,
+      autoApproved: true,
+      message: "Akun Username & Password otomatis aktif tanpa antrean ACC.",
+    });
+    return;
+  }
+  const identifier = String(req.body?.identifier || "").trim().toLowerCase().slice(0, 120);
+  const nama = String(req.body?.nama || "").trim().slice(0, 120);
+  const rawRole = String(req.body?.role || "guru");
+  const role: "guru" | "kepsek" | "admin_sekolah" = isSuper
+    ? rawRole === "admin_sekolah"
+      ? "admin_sekolah"
+      : rawRole === "kepsek"
+        ? "kepsek"
+        : "guru"
+    : rawRole === "kepsek"
+      ? "kepsek"
+      : "guru";
+  const schoolId = isSuper
+    ? normalizeSchoolId(req.body?.schoolId)
+    : (authUser.schoolId || "").trim().toLowerCase();
+  const schoolName = String(req.body?.schoolName || authUser.schoolName || schoolId)
+    .trim()
+    .slice(0, 120);
+
+  if (!identifier || !nama) {
+    res.status(400).json({ ok: false, error: "Identitas dan nama akun wajib diisi." });
+    return;
+  }
+  if (!isSuper && !schoolId) {
+    res.status(403).json({ ok: false, error: "Admin Sekolah belum terhubung ke ID sekolah." });
+    return;
+  }
+
+  const controls = await refreshControlsFromFirestore();
+  const key = makeControlAccountKey(kind, identifier);
+  const item: AccountApprovalStored = {
+    key,
+    kind,
+    identifier,
+    nama,
+    role,
+    schoolId,
+    schoolName: schoolId ? schoolName : "",
+    requestedBy: authUser.email || authUser.username || authUser.uid,
+    requestedAt: new Date().toISOString(),
+    status: "pending",
+  };
+  const nextApprovals = controls.approvals.filter((a) => a.key !== key);
+  nextApprovals.unshift(item);
+  saveSuperAdminControls({ ...controls, approvals: nextApprovals.slice(0, 300) });
+  res.json({ ok: true, item });
+});
+
+// SuperAdmin: One-click ✓ (approve) or ✗ (reject) on pending account request
+app.post("/api/admin/approvals/decide", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const key = String(req.body?.key || "").trim().toLowerCase();
+  const decision = req.body?.decision === "approved" ? "approved" : req.body?.decision === "rejected" ? "rejected" : null;
+  if (!key || !decision) {
+    res.status(400).json({ ok: false, error: "Data keputusan tidak valid." });
+    return;
+  }
+
+  const controls = await refreshControlsFromFirestore();
+  const idx = controls.approvals.findIndex((a) => a.key === key);
+  if (idx === -1) {
+    res.status(404).json({ ok: false, error: "Pengajuan tidak ditemukan." });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedItem: AccountApprovalStored = {
+    ...controls.approvals[idx],
+    status: decision,
+    decidedBy: authUser.email || authUser.username || authUser.uid,
+    decidedAt: nowIso,
+  };
+  const nextApprovals = [...controls.approvals];
+  nextApprovals[idx] = updatedItem;
+
+  const nextFrozen = new Set(controls.frozenAccounts);
+  if (decision === "approved") {
+    nextFrozen.delete(key);
+  } else {
+    nextFrozen.add(key);
+  }
+
+  // Sync local username accounts immediately on the server
+  if (updatedItem.kind === "local") {
+    const users = loadLocalUsers();
+    const uIdx = users.findIndex((u) => u.username === updatedItem.identifier);
+    if (uIdx !== -1) {
+      users[uIdx] = {
+        ...users[uIdx],
+        active: decision === "approved",
+        updatedAt: nowIso,
+      };
+      saveLocalUsers(users);
+    }
+    if (decision === "rejected") {
+      kickLocalSessionsForAccount(updatedItem.identifier);
+    }
+  }
+
+  const saved = saveSuperAdminControls({
+    ...controls,
+    frozenAccounts: Array.from(nextFrozen),
+    approvals: nextApprovals,
+  });
+  res.json({
+    ok: true,
+    message:
+      decision === "approved"
+        ? `Akun "${updatedItem.nama}" disetujui (ACC).`
+        : `Pengajuan akun "${updatedItem.nama}" ditolak.`,
+    item: updatedItem,
+    controls: saved,
   });
 });
 

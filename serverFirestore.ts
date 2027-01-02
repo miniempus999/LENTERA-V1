@@ -30,6 +30,7 @@ const STORE_CONFIGS: StoreConfig[] = [
   { fileName: "cbt_packets.json", collectionName: "cbt_packets", getId: (d) => safeDocId(d.id) },
   { fileName: "cbt_live.json", collectionName: "cbt_live", getId: (d) => safeDocId(d.id) },
   { fileName: "user_presence.json", collectionName: "user_presence", getId: (d) => safeDocId(d.accountKey) },
+  { fileName: "superadmin_controls.json", collectionName: "superadmin_controls", getId: (d) => safeDocId(d.id) },
 ];
 
 const STORE_BY_FILE = new Map(STORE_CONFIGS.map((c) => [c.fileName, c]));

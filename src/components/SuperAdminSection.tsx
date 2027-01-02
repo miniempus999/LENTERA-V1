@@ -7,12 +7,16 @@ import {
   Image as ImageIcon,
   KeyRound,
   Loader2,
+  LockOpen,
+  LogOut,
   Mail,
   Pencil,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
   ShieldCheck,
+  Snowflake,
   Trash2,
   Upload,
   UserCheck,
@@ -74,6 +78,23 @@ import {
   MAX_LOADING_VIDEO_BYTES,
   useBrandLogo,
 } from "../utils/brandLogo";
+import {
+  type AccountApprovalItem,
+  type BroadcastTone,
+  decideApprovalRequest,
+  fetchPublicSystemStatus,
+  fetchSuperAdminControls,
+  type GlobalSystemControls,
+  kickAccountSession,
+  makeControlAccountKey,
+  submitApprovalRequest,
+  toggleFreezeAccount,
+  toggleFreezeSchool,
+  updateBroadcastMessage,
+  updateMaintenanceMode,
+  updateSuperAdminPolicy,
+} from "../utils/superAdminControls";
+import { SuperAdminControlTab } from "./SuperAdminControlTab";
 
 interface SuperAdminSectionProps {
   currentEmail: string;
@@ -191,9 +212,15 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
     uploadSplashVideo,
     resetSplashVideo,
   } = useBrandLogo();
-  const [activeTab, setActiveTab] = useState<"schools" | "email" | "username" | "logo" | "presence">(
+  const [activeTab, setActiveTab] = useState<
+    "schools" | "email" | "username" | "logo" | "presence" | "controls"
+  >(
     isSuper ? (authProvider === "google" ? "email" : "username") : authProvider === "google" ? "email" : "username"
   );
+  const [controls, setControls] = useState<GlobalSystemControls | null>(null);
+  const [loadingControls, setLoadingControls] = useState(false);
+  const [requireAccPolicy, setRequireAccPolicy] = useState<boolean>(true);
+  const [freezingId, setFreezingId] = useState<string | null>(null);
   const [presenceUsers, setPresenceUsers] = useState<PresenceUserItem[]>([]);
   const [presenceSummary, setPresenceSummary] = useState<PresenceSummary>({
     onlineCount: 0,
@@ -459,14 +486,40 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
     [isSuper, getAuthToken]
   );
 
+  const loadControls = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingControls(true);
+      try {
+        const pub = await fetchPublicSystemStatus();
+        if (pub) setRequireAccPolicy(pub.requireSuperAdminApproval);
+        if (isSuper) {
+          const token = await getAuthToken();
+          if (token) {
+            const data = await fetchSuperAdminControls(token);
+            setControls(data);
+            setRequireAccPolicy(data.requireSuperAdminApproval);
+          }
+        }
+      } catch (err) {
+        if (!silent && isSuper) {
+          onNotify(err instanceof Error ? err.message : "Gagal memuat panel kontrol.", "error");
+        }
+      } finally {
+        if (!silent) setLoadingControls(false);
+      }
+    },
+    [isSuper, getAuthToken, onNotify]
+  );
+
   useEffect(() => {
     void loadSchoolsData();
     void loadEmails();
     void loadLocals();
+    void loadControls(false);
     if (isSuper) {
       void loadPresence(false);
     }
-  }, [loadSchoolsData, loadEmails, loadLocals, isSuper, loadPresence]);
+  }, [loadSchoolsData, loadEmails, loadLocals, loadControls, isSuper, loadPresence]);
 
   useEffect(() => {
     if (!isSuper) return;
@@ -681,26 +734,53 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
         : "";
 
       if (editingEmail) {
+        const mustQueueAcc = !isSuper && requireAccPolicy;
+        const existingEmail = emailUsers.find((u) => u.email === editingEmail);
+        const safeActive =
+          mustQueueAcc && existingEmail && !existingEmail.active ? false : emailActiveInput;
         await updateAllowedUser({
           email: editingEmail,
           nama: emailNamaInput,
           role: chosenRole,
           schoolId: chosenSchoolId,
           schoolName: chosenSchoolName,
-          active: emailActiveInput,
+          active: safeActive,
         });
-        onNotify(`Data "${editingEmail}" berhasil diperbarui.`, "success");
+        onNotify(
+          mustQueueAcc && existingEmail && !existingEmail.active && emailActiveInput
+            ? `Data "${editingEmail}" diperbarui, tetapi aktivasi tetap menunggu ACC SuperAdmin.`
+            : `Data "${editingEmail}" berhasil diperbarui.`,
+          mustQueueAcc && existingEmail && !existingEmail.active && emailActiveInput
+            ? "info"
+            : "success"
+        );
       } else {
+        const mustQueueAcc = !isSuper && requireAccPolicy;
         await createAllowedUser({
           email: cleanEmail,
           nama: emailNamaInput,
           role: chosenRole,
           schoolId: chosenSchoolId,
           schoolName: chosenSchoolName,
-          active: emailActiveInput,
+          active: mustQueueAcc ? false : emailActiveInput,
           allowUpsert: isSuper,
         });
-        onNotify(`Email "${cleanEmail}" berhasil didaftarkan.`, "success");
+        if (mustQueueAcc) {
+          const token = await getAuthToken();
+          if (token) {
+            await submitApprovalRequest(token, {
+              kind: "google",
+              identifier: cleanEmail,
+              nama: emailNamaInput,
+              role: chosenRole === "kepsek" ? "kepsek" : "guru",
+              schoolId: chosenSchoolId,
+              schoolName: chosenSchoolName,
+            });
+          }
+          onNotify(`Email "${cleanEmail}" didaftarkan dan menunggu ACC SuperAdmin.`, "info");
+        } else {
+          onNotify(`Email "${cleanEmail}" berhasil didaftarkan.`, "success");
+        }
       }
       resetEmailForm();
       await loadEmails();
@@ -719,6 +799,13 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
 
   const handleToggleEmailActive = async (record: AllowedUserRecord) => {
     if (isBootstrapSuperAdminEmail(record.email)) return;
+    if (!isSuper && requireAccPolicy && !record.active) {
+      onNotify(
+        `Email "${record.email}" masih menunggu ACC SuperAdmin dan belum dapat diaktifkan sendiri.`,
+        "info"
+      );
+      return;
+    }
     setTogglingEmail(record.email);
     try {
       await updateAllowedUser({
@@ -1137,6 +1224,37 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
         {isSuper && (
           <button
             type="button"
+            onClick={() => setActiveTab("controls")}
+            className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap ${
+              activeTab === "controls"
+                ? "bg-lime-brand text-obsidian"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            Kontrol &amp; ACC
+            {(() => {
+              const pendingCount = (controls?.approvals || []).filter(
+                (a) => a.kind === "google" && a.status === "pending"
+              ).length;
+              if (pendingCount === 0) return null;
+              return (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold leading-none ${
+                    activeTab === "controls"
+                      ? "bg-obsidian/15 text-obsidian"
+                      : "bg-amber-500/20 text-amber-300"
+                  }`}
+                >
+                  {pendingCount}
+                </span>
+              );
+            })()}
+          </button>
+        )}
+        {isSuper && (
+          <button
+            type="button"
             onClick={() => setActiveTab("logo")}
             className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap ${
               activeTab === "logo"
@@ -1149,6 +1267,129 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
           </button>
         )}
       </div>
+
+      {isSuper && activeTab === "controls" && (
+        <SuperAdminControlTab
+          controls={controls}
+          loading={loadingControls}
+          onRefresh={() => loadControls(false)}
+          schoolNameById={schoolNameById}
+          onDecideApproval={async (item: AccountApprovalItem, decision: "approved" | "rejected") => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const res = await decideApprovalRequest(token, item.key, decision);
+              setControls(res.controls);
+              if (item.kind === "google") {
+                try {
+                  await updateAllowedUser({
+                    email: item.identifier,
+                    nama: item.nama,
+                    role: item.role,
+                    schoolId: item.schoolId,
+                    schoolName: item.schoolName,
+                    active: decision === "approved",
+                  });
+                } catch {
+                  // Ignore if email doc not created yet in allowed_users
+                }
+                await loadEmails();
+              } else {
+                if (authProvider === "google") {
+                  try {
+                    await updateStaffAccountFirestore({
+                      username: item.identifier,
+                      nama: item.nama,
+                      role: item.role,
+                      schoolId: item.schoolId,
+                      schoolName: item.schoolName,
+                      active: decision === "approved",
+                    });
+                  } catch {
+                    // Ignore if username only exists in local_users.json
+                  }
+                }
+                await loadLocals();
+              }
+              onNotify(res.message, decision === "approved" ? "success" : "info");
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal memproses ACC.", "error");
+            }
+          }}
+          onTogglePolicy={async (nextReq: boolean) => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const next = await updateSuperAdminPolicy(token, nextReq);
+              setControls(next);
+              setRequireAccPolicy(next.requireSuperAdminApproval);
+              onNotify(
+                nextReq
+                  ? "Kebijakan aktif: akun baru Admin Sekolah wajib ACC."
+                  : "Kebijakan nonaktif: Admin Sekolah bisa langsung aktifkan akun.",
+                "success"
+              );
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal mengubah kebijakan.", "error");
+            }
+          }}
+          onSaveMaintenance={async (enabled: boolean, message: string) => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const next = await updateMaintenanceMode(token, { enabled, message });
+              setControls(next);
+              onNotify(
+                enabled ? "Mode Maintenance aktif." : "Mode Maintenance dimatikan.",
+                enabled ? "info" : "success"
+              );
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal mengatur maintenance.", "error");
+            }
+          }}
+          onSaveBroadcast={async (payload: {
+            enabled: boolean;
+            title: string;
+            message: string;
+            tone: BroadcastTone;
+          }) => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const next = await updateBroadcastMessage(token, payload);
+              setControls(next);
+              onNotify(
+                payload.enabled ? "Pengumuman dikirim ke semua sekolah." : "Pengumuman disembunyikan.",
+                "success"
+              );
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal mengirim pengumuman.", "error");
+            }
+          }}
+          onUnfreezeSchool={async (schoolId: string) => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const res = await toggleFreezeSchool(token, schoolId, false);
+              setControls(res.controls);
+              onNotify(res.message, "success");
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal membuka kunci sekolah.", "error");
+            }
+          }}
+          onUnfreezeAccount={async (accountKey: string) => {
+            const token = await getAuthToken();
+            if (!token) return;
+            try {
+              const res = await toggleFreezeAccount(token, accountKey, false);
+              setControls(res.controls);
+              onNotify(res.message, "success");
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Gagal membuka pembekuan akun.", "error");
+            }
+          }}
+        />
+      )}
 
       {/* TAB 0: SCHOOLS REGISTRY (SuperAdmin only) */}
       {isSuper && activeTab === "schools" && (
@@ -1303,6 +1544,57 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                         </td>
                         <td className="py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {sch.schoolId !== "sdn-sukomoro-1" && (() => {
+                              const isSchoolFrozen = (controls?.frozenSchools || []).includes(
+                                sch.schoolId.toLowerCase()
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={freezingId === `sch:${sch.schoolId}`}
+                                  onClick={async () => {
+                                    const token = await getAuthToken();
+                                    if (!token) return;
+                                    setFreezingId(`sch:${sch.schoolId}`);
+                                    try {
+                                      const res = await toggleFreezeSchool(
+                                        token,
+                                        sch.schoolId,
+                                        !isSchoolFrozen
+                                      );
+                                      setControls(res.controls);
+                                      onNotify(res.message, isSchoolFrozen ? "success" : "info");
+                                    } catch (err) {
+                                      onNotify(
+                                        err instanceof Error
+                                          ? err.message
+                                          : "Gagal mengubah status sekolah.",
+                                        "error"
+                                      );
+                                    } finally {
+                                      setFreezingId(null);
+                                    }
+                                  }}
+                                  title={isSchoolFrozen ? "Buka Kunci Sekolah" : "Bekukan Sekolah"}
+                                  aria-label={
+                                    isSchoolFrozen
+                                      ? `Buka kunci ${sch.schoolName}`
+                                      : `Bekukan ${sch.schoolName}`
+                                  }
+                                  className={`h-8 w-8 rounded-lg border grid place-items-center transition disabled:opacity-50 ${
+                                    isSchoolFrozen
+                                      ? "bg-rose-500/20 border-rose-400/50 text-rose-300 hover:bg-emerald-500/20 hover:border-emerald-400/50 hover:text-emerald-300"
+                                      : "bg-panel-alt border-line text-muted hover:border-rose-400/60 hover:text-rose-300"
+                                  }`}
+                                >
+                                  {isSchoolFrozen ? (
+                                    <LockOpen className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Snowflake className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => {
@@ -2872,6 +3164,84 @@ export const SuperAdminSection: React.FC<SuperAdminSectionProps> = ({
                         <div className="text-[11px] text-muted font-mono">
                           {u.lastSeenMs > 0 ? formatPresenceTimestamp(u.lastSeenAt) : "—"}
                         </div>
+                        {u.role !== "superadmin" && (() => {
+                          const key =
+                            u.provider === "google" && u.email
+                              ? makeControlAccountKey("google", u.email)
+                              : makeControlAccountKey("local", u.username || u.accountKey);
+                          const isFrozen = (controls?.frozenAccounts || []).includes(key);
+                          return (
+                            <div className="pt-1.5 flex sm:justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={freezingId === `kick:${key}`}
+                                onClick={async () => {
+                                  const token = await getAuthToken();
+                                  if (!token) return;
+                                  setFreezingId(`kick:${key}`);
+                                  try {
+                                    const res = await kickAccountSession(token, key);
+                                    setControls(res.controls);
+                                    onNotify(res.message, "info");
+                                  } catch (err) {
+                                    onNotify(
+                                      err instanceof Error ? err.message : "Gagal memaksa logout.",
+                                      "error"
+                                    );
+                                  } finally {
+                                    setFreezingId(null);
+                                  }
+                                }}
+                                title="Paksa Logout"
+                                aria-label={`Paksa logout ${u.name}`}
+                                className="h-7 px-2 rounded-lg bg-panel-alt border border-line hover:border-amber-400/60 hover:text-amber-300 text-[11px] font-semibold text-muted inline-flex items-center gap-1 transition disabled:opacity-50"
+                              >
+                                <LogOut className="w-3 h-3" />
+                                Kick
+                              </button>
+                              <button
+                                type="button"
+                                disabled={freezingId === `acc:${key}`}
+                                onClick={async () => {
+                                  const token = await getAuthToken();
+                                  if (!token) return;
+                                  setFreezingId(`acc:${key}`);
+                                  try {
+                                    const res = await toggleFreezeAccount(token, key, !isFrozen);
+                                    setControls(res.controls);
+                                    onNotify(res.message, isFrozen ? "success" : "info");
+                                  } catch (err) {
+                                    onNotify(
+                                      err instanceof Error ? err.message : "Gagal membekukan akun.",
+                                      "error"
+                                    );
+                                  } finally {
+                                    setFreezingId(null);
+                                  }
+                                }}
+                                title={isFrozen ? "Buka Beku Akun" : "Bekukan Akun"}
+                                aria-label={isFrozen ? `Buka ${u.name}` : `Bekukan ${u.name}`}
+                                className={`h-7 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                                  isFrozen
+                                    ? "bg-rose-500/20 border-rose-400/50 text-rose-300 hover:bg-emerald-500/20 hover:border-emerald-400/50 hover:text-emerald-300"
+                                    : "bg-panel-alt border-line text-muted hover:border-rose-400/60 hover:text-rose-300"
+                                }`}
+                              >
+                                {isFrozen ? (
+                                  <>
+                                    <LockOpen className="w-3 h-3" />
+                                    Buka
+                                  </>
+                                ) : (
+                                  <>
+                                    <Snowflake className="w-3 h-3" />
+                                    Bekukan
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   );
