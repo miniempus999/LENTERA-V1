@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SkipForward, Volume2, VolumeX } from "lucide-react";
 
 export const PJOK_INTRO_VIDEO_URL =
-  "/assets/aistudio/kkg_pjok_sukomoro_2_bersih_d2a1db47.mp4";
+  "https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/kkg_pjok_sukomoro_2_bersih_d2a1db47.mp4";
 const LEGACY_PJOK_INTRO_SESSION_KEY = "lentera_pjok_intro_seen_v1";
 
 export function clearLegacyPjokIntroFlag(): void {

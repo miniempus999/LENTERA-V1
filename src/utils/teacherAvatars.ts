@@ -29,7 +29,8 @@ export const TEACHER_AVATAR_LIST: TeacherAvatarMeta[] = [
     badge: "PGRI",
     desc: "Ramah & komunikatif",
     thumbnailUrl: "/assets/aistudio/guru_perempuanpgri__0bc463c4.jpeg",
-    videoUrl: "/assets/aistudio/video_guru_perempuan_362e9a33.mp4",
+    videoUrl:
+      "https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/video_guru_perempuan_362e9a33.mp4",
     isMale: false,
     greeting: "Halo anak-anak, siap belajar bersama Bu Guru!",
     crop: { xPct: 0.14, yPct: 0.0, widthPct: 0.68, heightPct: 1.0 },
@@ -42,7 +43,8 @@ export const TEACHER_AVATAR_LIST: TeacherAvatarMeta[] = [
     badge: "Keki",
     desc: "Ceria & jelas",
     thumbnailUrl: "/assets/aistudio/GURU_KEKI_f8e33ba1.jpeg",
-    videoUrl: "/assets/aistudio/video_guru_keki_1ee5ef88.mp4",
+    videoUrl:
+      "https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/video_guru_keki_1ee5ef88.mp4",
     isMale: true,
     greeting: "Halo anak-anak, ayo belajar seru bersama Pak Guru!",
     crop: { xPct: 0.14, yPct: 0.0, widthPct: 0.68, heightPct: 1.0 },
@@ -55,7 +57,8 @@ export const TEACHER_AVATAR_LIST: TeacherAvatarMeta[] = [
     badge: "Khusus PJOK",
     desc: "Energik & sportif",
     thumbnailUrl: "/assets/aistudio/Guru_PJOK_3f9901b9.jpeg",
-    videoUrl: "/assets/aistudio/video_Meshy_AI_PJOK_logo_KKG_3e8f3d64.mp4",
+    videoUrl:
+      "https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/video_Meshy_AI_PJOK_logo_KKG_3e8f3d64.mp4",
     isMale: true,
     greeting: "Salam olahraga! Yuk siap bergerak & belajar!",
     crop: { xPct: 0.14, yPct: 0.0, widthPct: 0.68, heightPct: 1.0 },

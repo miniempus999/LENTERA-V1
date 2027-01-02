@@ -7,13 +7,14 @@ import {
   HelpCircle,
   Loader2,
   RotateCcw,
+  Save,
   Sparkles,
   Square,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import type { MateriAvatarStyle } from "../types";
+import type { MateriAvatarStyle, UserRole } from "../types";
 import { sportAudio } from "../pjok2/lib/sportAudioEngine";
 import type { PjokCaborId } from "../utils/pjokMediaStore";
 import {
@@ -26,6 +27,15 @@ import {
   type VideoNarrationScript,
   type VideoQuizQuestion,
 } from "../utils/pjokVideoNarration";
+import { getStaticPjokAudioUrl } from "../utils/pjokStaticAudio";
+import {
+  fetchSharedMediaAudio,
+  generateAndSaveSharedMediaAudio,
+  makeVideoAudioKey,
+  normalizeSharedNarrationText,
+  type SharedMediaAudioRecord,
+} from "../utils/sharedMediaAudio";
+import { getSelectedTtsVoice } from "../utils/ttsVoices";
 import { FloatingTeacherPresenter } from "./FloatingTeacherPresenter";
 import { TtsVoicePreviewModal } from "./TtsVoicePreviewModal";
 
@@ -36,6 +46,7 @@ interface PjokVideoNarratorPlayerProps {
   cabor: PjokCaborId;
   caborLabel: string;
   description?: string;
+  userRole?: UserRole;
   getAuthToken?: () => Promise<string | null>;
   onNotify?: (text: string, type?: "success" | "error" | "info") => void;
 }
@@ -56,9 +67,11 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
   cabor,
   caborLabel,
   description,
+  userRole,
   getAuthToken,
   onNotify,
 }) => {
+  const isSuperAdmin = userRole === "superadmin";
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const autoAiAttemptedRef = useRef<boolean>(false);
 
@@ -79,8 +92,22 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     [cabor, fileName, title]
   );
 
+  const staticAudioRef = useRef<HTMLAudioElement | null>(null);
+  const staticAudioDurationRef = useRef<number>(0);
+  const staticAudioUrl = useMemo(
+    () => getStaticPjokAudioUrl(fileName, title),
+    [fileName, title]
+  );
+  const videoAudioKey = useMemo(
+    () => makeVideoAudioKey(cabor, fileName, title),
+    [cabor, fileName, title]
+  );
+
   const [script, setScript] = useState<VideoNarrationScript>(() => {
     const builtin = buildBuiltinVideoNarration(title, fileName, cabor, caborLabel);
+    if (getStaticPjokAudioUrl(fileName, title)) {
+      return builtin;
+    }
     const cached = getCachedAiVideoNarration(cacheKey);
     if (cached) {
       return {
@@ -102,6 +129,8 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
   const [syncState, setSyncState] = useState<SyncPhaseState>("idle");
   const [sharedLoaded, setSharedLoaded] = useState<boolean>(false);
   const [sharedChecked, setSharedChecked] = useState<boolean>(false);
+  const [cloudAudio, setCloudAudio] = useState<SharedMediaAudioRecord | null>(null);
+  const [isSavingMp3, setIsSavingMp3] = useState<boolean>(false);
   const [quizOpen, setQuizOpen] = useState<boolean>(false);
   const [quizIdx, setQuizIdx] = useState<number>(0);
   const [quizSelected, setQuizSelected] = useState<number | null>(null);
@@ -127,21 +156,144 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     scriptSegmentsRef.current = script.segments;
   }, [script.segments]);
 
-  const clearSyncState = useCallback((stopAudio: boolean) => {
-    syncTokenRef.current += 1;
-    waitingForVoiceRef.current = false;
-    holdingAtEndRef.current = false;
-    syncPausedRef.current = false;
-    if (seekGuardTimerRef.current !== null) {
-      window.clearTimeout(seekGuardTimerRef.current);
-      seekGuardTimerRef.current = null;
+  const fullNarrationText = useMemo(
+    () =>
+      normalizeSharedNarrationText(
+        script.segments
+          .map((s) => s.text.trim())
+          .filter(Boolean)
+          .join(" ")
+      ),
+    [script.segments]
+  );
+
+  const cloudAudioMatches = Boolean(
+    cloudAudio &&
+      cloudAudio.audioKey === videoAudioKey &&
+      fullNarrationText.length > 0 &&
+      cloudAudio.text === fullNarrationText
+  );
+
+  const activeMp3Url = cloudAudioMatches
+    ? cloudAudio!.blobUrl
+    : staticAudioUrl && voiceStyle === "guru_pjok" && script.source !== "ai"
+      ? staticAudioUrl
+      : null;
+
+  const useStaticAudio = Boolean(activeMp3Url);
+  const useStaticAudioRef = useRef<boolean>(useStaticAudio);
+  useEffect(() => {
+    useStaticAudioRef.current = useStaticAudio;
+  }, [useStaticAudio]);
+
+  useEffect(() => {
+    staticAudioDurationRef.current = 0;
+  }, [activeMp3Url]);
+
+  const stopStaticAudio = useCallback(() => {
+    const a = staticAudioRef.current;
+    if (a) {
+      try {
+        a.pause();
+      } catch {
+        // ignore
+      }
     }
-    programmaticSeekRef.current = false;
-    if (stopAudio) {
-      sportAudio.stopSpeech();
+    const v = videoRef.current;
+    if (v && v.playbackRate !== 1) {
+      try {
+        v.playbackRate = 1;
+      } catch {
+        // ignore
+      }
     }
-    setSyncState("idle");
   }, []);
+
+  const syncStaticPlaybackRate = useCallback(() => {
+    const v = videoRef.current;
+    const a = staticAudioRef.current;
+    if (!v || !a || !useStaticAudioRef.current || !autoNarrateRef.current) return;
+    const vDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const aDur =
+      staticAudioDurationRef.current > 0
+        ? staticAudioDurationRef.current
+        : Number.isFinite(a.duration) && a.duration > 0
+          ? a.duration
+          : 0;
+    if (vDur > 0 && aDur > 0) {
+      const rate = aDur > vDur ? Math.max(0.6, vDur / aDur) : 1;
+      try {
+        if (Math.abs(v.playbackRate - rate) > 0.01) {
+          v.playbackRate = rate;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const syncStaticAudioTimeToVideo = useCallback(() => {
+    const v = videoRef.current;
+    const a = staticAudioRef.current;
+    if (!v || !a || !useStaticAudioRef.current) return;
+    const vDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const aDur =
+      staticAudioDurationRef.current > 0
+        ? staticAudioDurationRef.current
+        : Number.isFinite(a.duration) && a.duration > 0
+          ? a.duration
+          : 0;
+    if (vDur > 0 && aDur > 0) {
+      const target = Math.max(0, Math.min(aDur - 0.05, (v.currentTime / vDur) * aDur));
+      if (Math.abs(a.currentTime - target) > 0.35) {
+        try {
+          a.currentTime = target;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, []);
+
+  const playStaticAudioForVideo = useCallback(
+    (forceSyncTime = false) => {
+      const a = staticAudioRef.current;
+      const v = videoRef.current;
+      if (!a || !v || !useStaticAudioRef.current || !autoNarrateRef.current) return;
+      syncStaticPlaybackRate();
+      if (forceSyncTime) {
+        syncStaticAudioTimeToVideo();
+      }
+      const p = a.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          // Autoplay blocked until user interaction
+        });
+      }
+      setEngineInfo({ engine: "ai" });
+    },
+    [syncStaticPlaybackRate, syncStaticAudioTimeToVideo]
+  );
+
+  const clearSyncState = useCallback(
+    (stopAudio: boolean) => {
+      syncTokenRef.current += 1;
+      waitingForVoiceRef.current = false;
+      holdingAtEndRef.current = false;
+      syncPausedRef.current = false;
+      if (seekGuardTimerRef.current !== null) {
+        window.clearTimeout(seekGuardTimerRef.current);
+        seekGuardTimerRef.current = null;
+      }
+      programmaticSeekRef.current = false;
+      if (stopAudio) {
+        stopStaticAudio();
+        sportAudio.stopSpeech();
+      }
+      setSyncState("idle");
+    },
+    [stopStaticAudio]
+  );
 
   const safeSeekVideo = useCallback((el: HTMLVideoElement, targetSec: number) => {
     if (!Number.isFinite(el.duration) || el.duration <= 0) return;
@@ -258,6 +410,23 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
         safeSeekVideo(el, startSec);
       }
 
+      if (useStaticAudioRef.current) {
+        waitingForVoiceRef.current = false;
+        holdingAtEndRef.current = false;
+        if (el) {
+          syncStaticPlaybackRate();
+          if (opts?.resumeVideo ?? autoNarrateRef.current) {
+            safePlayVideo(el);
+            playStaticAudioForVideo(true);
+            setSyncState("playing");
+          } else {
+            syncStaticAudioTimeToVideo();
+            setSyncState("idle");
+          }
+        }
+        return;
+      }
+
       sportAudio.setAvatarStyle(voiceStyle);
       const shouldSyncVideo = Boolean(opts?.resumeVideo ?? autoNarrateRef.current);
       const cached = sportAudio.isCached(seg.text);
@@ -324,22 +493,36 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
         },
       });
     },
-    [voiceStyle, safePauseVideoForSync, safePlayVideo, safeSeekVideo, openQuizAt]
+    [
+      voiceStyle,
+      safePauseVideoForSync,
+      safePlayVideo,
+      safeSeekVideo,
+      openQuizAt,
+      syncStaticPlaybackRate,
+      syncStaticAudioTimeToVideo,
+      playStaticAudioForVideo,
+    ]
   );
 
   // Reset script & sync state when switching to another video
   useEffect(() => {
     clearSyncState(true);
+    staticAudioDurationRef.current = 0;
     const builtin = buildBuiltinVideoNarration(title, fileName, cabor, caborLabel);
-    const cached = getCachedAiVideoNarration(cacheKey);
-    setScript(
-      cached
-        ? {
-            ...cached,
-            quiz: cached.quiz && cached.quiz.length > 0 ? cached.quiz : builtin.quiz,
-          }
-        : builtin
-    );
+    if (staticAudioUrl) {
+      setScript(builtin);
+    } else {
+      const cached = getCachedAiVideoNarration(cacheKey);
+      setScript(
+        cached
+          ? {
+              ...cached,
+              quiz: cached.quiz && cached.quiz.length > 0 ? cached.quiz : builtin.quiz,
+            }
+          : builtin
+      );
+    }
     setActiveSegIdx(0);
     setVideoDuration(0);
     setQuizOpen(false);
@@ -351,11 +534,11 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     setSharedChecked(false);
     lockedSegIdxRef.current = -1;
     autoAiAttemptedRef.current = false;
-  }, [cacheKey, title, fileName, cabor, caborLabel, clearSyncState]);
+  }, [cacheKey, title, fileName, cabor, caborLabel, staticAudioUrl, clearSyncState]);
 
   // Check shared server/Firestore narration & quiz first so all admin/teacher accounts see the same content automatically
   useEffect(() => {
-    if (!getAuthToken) {
+    if (!getAuthToken || staticAudioUrl) {
       setSharedChecked(true);
       return;
     }
@@ -420,7 +603,59 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     return () => {
       cancelled = true;
     };
-  }, [getAuthToken, cabor, fileName, title, caborLabel, cacheKey]);
+  }, [getAuthToken, cabor, fileName, title, caborLabel, cacheKey, staticAudioUrl]);
+
+  // Check permanent SuperAdmin-saved MP3 in Firestore so all 22 schools play with zero delay & zero quota
+  useEffect(() => {
+    setCloudAudio(null);
+    if (!getAuthToken || !videoAudioKey) return;
+    let cancelled = false;
+    void fetchSharedMediaAudio(videoAudioKey, getAuthToken).then((record) => {
+      if (!cancelled && record) {
+        setCloudAudio(record);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [videoAudioKey, getAuthToken]);
+
+  const handleSaveSharedMp3 = useCallback(async () => {
+    if (!isSuperAdmin || !getAuthToken || isSavingMp3) return;
+    if (!fullNarrationText) {
+      onNotify?.("Naskah narasi video belum tersedia untuk disimpan.", "info");
+      return;
+    }
+    setIsSavingMp3(true);
+    try {
+      const selectedVoice = getSelectedTtsVoice(voiceStyle);
+      const { savedToCloud, audio } = await generateAndSaveSharedMediaAudio(
+        {
+          audioKey: videoAudioKey,
+          kind: "video",
+          title: title || fileName || "Video PJOK",
+          text: fullNarrationText,
+          voice: selectedVoice,
+        },
+        getAuthToken
+      );
+      setCloudAudio(audio);
+      staticAudioDurationRef.current = 0;
+      onNotify?.(
+        savedToCloud
+          ? "Audio MP3 tersimpan permanen! Semua sekolah langsung memutar tanpa delay."
+          : "Audio MP3 siap di sesi ini, tetapi gagal disimpan ke penyimpanan bersama.",
+        savedToCloud ? "success" : "info"
+      );
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : "Gagal menyimpan audio MP3 permanen.",
+        "error"
+      );
+    } finally {
+      setIsSavingMp3(false);
+    }
+  }, [isSuperAdmin, getAuthToken, isSavingMp3, fullNarrationText, voiceStyle, videoAudioKey, title, fileName, onNotify]);
 
   // Configure sportAudio engine and subscribe to speaking state
   useEffect(() => {
@@ -445,7 +680,7 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
 
   // Silently preload TTS audio for all stages sequentially so stage transitions have zero lag
   useEffect(() => {
-    if (!autoNarrate || !getAuthToken || script.segments.length === 0) return;
+    if (useStaticAudio || !autoNarrate || !getAuthToken || script.segments.length === 0) return;
     let cancelled = false;
     sportAudio.setAvatarStyle(voiceStyle);
 
@@ -459,7 +694,7 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     return () => {
       cancelled = true;
     };
-  }, [autoNarrate, getAuthToken, script.segments, voiceStyle, voicePrefRev]);
+  }, [useStaticAudio, autoNarrate, getAuthToken, script.segments, voiceStyle, voicePrefRev]);
 
   const handleAnalyzeWithAi = useCallback(
     async (silentIfNoAuth = false) => {
@@ -596,6 +831,9 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     const el = videoRef.current;
     if (el && Number.isFinite(el.duration) && el.duration > 0) {
       setVideoDuration(el.duration);
+      if (useStaticAudioRef.current && autoNarrateRef.current) {
+        syncStaticPlaybackRate();
+      }
     }
   };
 
@@ -605,6 +843,12 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
       return;
     }
     if (!autoNarrateRef.current) return;
+
+    if (useStaticAudioRef.current) {
+      playStaticAudioForVideo(true);
+      setSyncState("playing");
+      return;
+    }
 
     const el = videoRef.current;
     const pct =
@@ -638,9 +882,12 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     const pct = (el.currentTime / el.duration) * 100;
     const naturalIdx = findActiveSegmentIndex(segments, pct);
 
-    if (!autoNarrateRef.current) {
+    if (!autoNarrateRef.current || useStaticAudioRef.current) {
       if (naturalIdx >= 0 && naturalIdx !== activeSegIdx) {
         setActiveSegIdx(naturalIdx);
+      }
+      if (useStaticAudioRef.current && !el.paused) {
+        syncStaticAudioTimeToVideo();
       }
       return;
     }
@@ -693,8 +940,11 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
     const targetIdx = findActiveSegmentIndex(scriptSegmentsRef.current, pct);
     if (targetIdx < 0) return;
 
-    if (!autoNarrateRef.current) {
+    if (!autoNarrateRef.current || useStaticAudioRef.current) {
       setActiveSegIdx(targetIdx);
+      if (useStaticAudioRef.current) {
+        syncStaticAudioTimeToVideo();
+      }
       return;
     }
 
@@ -717,6 +967,14 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
 
   const handleVideoEnded = () => {
     const el = videoRef.current;
+    if (useStaticAudioRef.current) {
+      stopStaticAudio();
+      setSyncState("idle");
+      if (autoNarrateRef.current && quizItemsRef.current.length > 0) {
+        openQuizAt(0, true);
+      }
+      return;
+    }
     const lastIdx = scriptSegmentsRef.current.length - 1;
     if (autoNarrateRef.current && waitingForVoiceRef.current && lockedSegIdxRef.current >= 0) {
       // Hold at end until the current stage's narration completes (then onEnd advances/stops)
@@ -816,6 +1074,24 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
           onEnded={handleVideoEnded}
           className="w-full max-h-[56vh] mx-auto"
         />
+        {activeMp3Url && (
+          <audio
+            ref={staticAudioRef}
+            src={activeMp3Url}
+            preload="auto"
+            onLoadedMetadata={(e) => {
+              const dur = e.currentTarget.duration;
+              if (Number.isFinite(dur) && dur > 0) {
+                staticAudioDurationRef.current = dur;
+                syncStaticPlaybackRate();
+              }
+            }}
+            onPlay={() => setIsSpeaking(true)}
+            onPause={() => setIsSpeaking(false)}
+            onEnded={() => setIsSpeaking(false)}
+            className="hidden"
+          />
+        )}
       </div>
 
       {/* Narrator Controls Toolbar */}
@@ -936,6 +1212,37 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
             </button>
           )}
 
+          {isSuperAdmin && getAuthToken && (
+            <button
+              type="button"
+              disabled={isSavingMp3 || !fullNarrationText}
+              onClick={() => void handleSaveSharedMp3()}
+              title={
+                cloudAudioMatches
+                  ? "Perbarui audio MP3 permanen dari naskah narasi saat ini untuk seluruh sekolah"
+                  : "Buat & simpan audio MP3 permanen dari naskah narasi saat ini agar semua sekolah langsung memutar tanpa delay"
+              }
+              className={`h-9 px-3 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 transition disabled:opacity-60 whitespace-nowrap ${
+                cloudAudioMatches
+                  ? "bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/55 text-emerald-200"
+                  : "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/55 text-amber-200"
+              }`}
+            >
+              {isSavingMp3 ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isSavingMp3
+                  ? "Menyimpan MP3..."
+                  : cloudAudioMatches
+                    ? "Perbarui MP3"
+                    : "Simpan MP3"}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleToggleSpeak}
@@ -988,13 +1295,17 @@ export const PjokVideoNarratorPlayer: React.FC<PjokVideoNarratorPlayerProps> = (
                 </span>
               )}
               <span className="text-[11px] text-slate-400 font-medium">
-                {script.source === "ai"
-                  ? sharedLoaded
-                    ? "Narasi AI Bersama"
-                    : "Narasi AI Visual"
-                  : script.source === "builtin"
-                    ? "Narasi Teknik PJOK"
-                    : "Narasi Otomatis"}
+                {cloudAudioMatches
+                  ? "MP3 Permanen Siap"
+                  : useStaticAudio
+                    ? "Audio MP3 Siap"
+                    : script.source === "ai"
+                      ? sharedLoaded
+                        ? "Narasi AI Bersama"
+                        : "Narasi AI Visual"
+                      : script.source === "builtin"
+                        ? "Narasi Teknik PJOK"
+                        : "Narasi Otomatis"}
               </span>
             </div>
           </div>

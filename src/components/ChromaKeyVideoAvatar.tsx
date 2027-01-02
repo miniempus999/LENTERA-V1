@@ -495,6 +495,7 @@ export const ChromaKeyVideoAvatar: React.FC<ChromaKeyVideoAvatarProps> = ({
         key={meta.videoUrl}
         ref={videoRef}
         src={meta.videoUrl}
+        crossOrigin="anonymous"
         muted
         loop
         playsInline

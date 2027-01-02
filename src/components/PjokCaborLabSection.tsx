@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { MateriLabId } from "../types";
+import { MateriLabId, UserRole } from "../types";
 import type { SportId } from "../pjok2/types/pjok";
 import { formatFileNameToTitle, type CustomModelRecord } from "../utils/customModels";
 import {
@@ -83,6 +83,7 @@ interface PjokCaborLabSectionProps {
   initialBaseLab?: PjokBaseLabKey | null;
   onOpenLapangan: (sport?: SportId) => void;
   onPresentLab: (labId: Exclude<MateriLabId, "none">) => void;
+  userRole?: UserRole;
   getAuthToken?: () => Promise<string | null>;
   onNotify: (text: string, type?: "success" | "error" | "info") => void;
 }
@@ -91,6 +92,7 @@ export const PjokCaborLabSection: React.FC<PjokCaborLabSectionProps> = ({
   initialBaseLab = null,
   onOpenLapangan,
   onPresentLab,
+  userRole,
   getAuthToken,
   onNotify,
 }) => {
@@ -1202,6 +1204,7 @@ export const PjokCaborLabSection: React.FC<PjokCaborLabSectionProps> = ({
                 <GlbModelViewer
                   model={viewerModelRecord}
                   sidePanel
+                  userRole={userRole}
                   getAuthToken={getAuthToken}
                   onNotify={onNotify}
                 />
@@ -1225,6 +1228,7 @@ export const PjokCaborLabSection: React.FC<PjokCaborLabSectionProps> = ({
                     PJOK_CABOR_LIST.find((c) => c.id === viewerItem.cabor)?.label || "PJOK"
                   }
                   description={viewerItem.description}
+                  userRole={userRole}
                   getAuthToken={getAuthToken}
                   onNotify={onNotify}
                 />

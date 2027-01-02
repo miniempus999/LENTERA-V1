@@ -3,6 +3,8 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import os from "os";
+import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
 import {
@@ -121,8 +123,11 @@ const PRESENCE_PERSIST_THROTTLE_MS = 20_000;
 const PRESENCE_MAX_ENTRIES = 500;
 const BRAND_SETTINGS_FILE = path.join(DATA_DIR, "brand_settings.json");
 const BRAND_LOADING_SETTINGS_FILE = path.join(DATA_DIR, "brand_loading_settings.json");
+const BRAND_SPLASH_SETTINGS_FILE = path.join(DATA_DIR, "brand_splash_settings.json");
 const DEFAULT_BRAND_LOGO_URL = "/assets/aistudio/logo-lentera-persegi-ukir_82680b5e.png";
-const DEFAULT_LOADING_VIDEO_URL = "/assets/aistudio/loading-kucing_dabe81b8.mp4";
+const DEFAULT_LOADING_VIDEO_URL =
+  "https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/loading-kucing_dabe81b8.mp4";
+const DEFAULT_SPLASH_VIDEO_URL = "/assets/lentera-splash-default.mp4";
 const MAX_BRAND_LOGO_BYTES = 2 * 1024 * 1024;
 const MAX_LOADING_VIDEO_BYTES = 5 * 1024 * 1024;
 const BRAND_LOGO_EXTENSIONS = ["png", "jpg", "webp"] as const;
@@ -133,6 +138,8 @@ const BRAND_LOGO_MIME_BY_EXT: Record<BrandLogoExt, string> = {
   webp: "image/webp",
 };
 const MODELS_DIR = path.resolve(__dirname, "public", "models");
+const VIDEOS_DIR = path.resolve(__dirname, "public", "video");
+const AUDIO_DIR = path.resolve(__dirname, "public", "audio");
 const MAX_GLB_BYTES = 35 * 1024 * 1024;
 const ALLOWED_MODEL_MAPELS = new Set([
   "IPAS",
@@ -1886,6 +1893,38 @@ app.use(
     },
   })
 );
+if (fs.existsSync(VIDEOS_DIR)) {
+  app.use(
+    "/video",
+    express.static(VIDEOS_DIR, {
+      index: false,
+      dotfiles: "deny",
+      maxAge: "7d",
+      setHeaders: (res, filePath) => {
+        if (filePath.toLowerCase().endsWith(".mp4")) {
+          res.setHeader("Content-Type", "video/mp4");
+        }
+        res.setHeader("X-Content-Type-Options", "nosniff");
+      },
+    })
+  );
+}
+if (fs.existsSync(AUDIO_DIR)) {
+  app.use(
+    "/audio",
+    express.static(AUDIO_DIR, {
+      index: false,
+      dotfiles: "deny",
+      maxAge: "1h",
+      setHeaders: (res, filePath) => {
+        if (filePath.toLowerCase().endsWith(".mp3")) {
+          res.setHeader("Content-Type", "audio/mpeg");
+        }
+        res.setHeader("X-Content-Type-Options", "nosniff");
+      },
+    })
+  );
+}
 
 function sanitizeGlbFileName(rawName: string): string {
   const base = path.basename(String(rawName || "model.glb")).replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -2046,6 +2085,7 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     { fileName: "gerhana_bulan.glb", sizeBytes: 6277744 },
     { fileName: "gerhana_bulan_total_by_agung_surya.glb", sizeBytes: 2136996 },
     { fileName: "gigi_manusia_zick.glb", sizeBytes: 2374220 },
+    { fileName: "heading bola sepak lapangan.glb", sizeBytes: 1376328 },
     { fileName: "heading bola sepak penjelasan.glb", sizeBytes: 3088928 },
     { fileName: "holy_kaaba_-_mecca_-_low_poly.glb", sizeBytes: 2917816 },
     { fileName: "layers_of_the_earth.glb", sizeBytes: 4422084 },
@@ -2056,7 +2096,9 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     { fileName: "low-poly_3d_abacussempoa.glb", sizeBytes: 152588 },
     { fileName: "magnets_attracting_field.glb", sizeBytes: 1040288 },
     { fileName: "matematika.glb", sizeBytes: 70224 },
+    { fileName: "menghentikan bola sepak lapangan.glb", sizeBytes: 1377456 },
     { fileName: "menghentikan bola sepak penjelasan.glb", sizeBytes: 3089396 },
+    { fileName: "mengoper bola sepak lapangan.glb", sizeBytes: 1379028 },
     { fileName: "mengoper bola sepak penjelasan.glb", sizeBytes: 3067548 },
     { fileName: "monumen_nasional__monas.glb", sizeBytes: 354680 },
     { fileName: "mosque.glb", sizeBytes: 6873940 },
@@ -2065,19 +2107,24 @@ function loadSyncedCustomModels(): CustomModelRecord[] {
     { fileName: "overhead pass basket lapangan.glb", sizeBytes: 1455376 },
     { fileName: "overhead pass basket penjelasan.glb", sizeBytes: 3536688 },
     { fileName: "paru-paru.glb", sizeBytes: 2629800 },
+    { fileName: "passing atas voli lapangan.glb", sizeBytes: 1753572 },
     { fileName: "passing atas voli penjelasan.glb", sizeBytes: 4694156 },
+    { fileName: "passing bawah voli lapangan.glb", sizeBytes: 1256048 },
     { fileName: "passing bawah voli penjelasan.glb", sizeBytes: 2565112 },
     { fileName: "pizza.glb", sizeBytes: 14268584 },
     { fileName: "retro_soroban_-_japanese_abacus.glb", sizeBytes: 352960 },
     { fileName: "rumah_gadang_sumatra_barat_indonesia.glb", sizeBytes: 845360 },
     { fileName: "sasando.glb", sizeBytes: 3403320 },
     { fileName: "scales.glb", sizeBytes: 1289112 },
+    { fileName: "servis atas voli lapangan.glb", sizeBytes: 1502632 },
     { fileName: "servis atas voli penjelasan.glb", sizeBytes: 3883976 },
+    { fileName: "servis bawah voli lapangan.glb", sizeBytes: 1502632 },
     { fileName: "servis bawah voli penjelasan.glb", sizeBytes: 3903692 },
     { fileName: "servis panjang badminton penjelasan.glb", sizeBytes: 2937420 },
     { fileName: "servis pendek badminton penjelasan.glb", sizeBytes: 2814876 },
     { fileName: "shooting basket lapangan.glb", sizeBytes: 1639212 },
     { fileName: "shooting basket penjelasan.glb", sizeBytes: 3696444 },
+    { fileName: "shooting bola sepak lapangan.glb", sizeBytes: 1415420 },
     { fileName: "shooting bola sepak penjelasan.glb", sizeBytes: 3045436 },
     { fileName: "skeleton.glb", sizeBytes: 8121632 },
     { fileName: "smash badminton penjelasan.glb", sizeBytes: 3026816 },
@@ -2448,24 +2495,65 @@ app.get("/api/models", async (_req, res) => {
   res.json({ ok: true, models: merged });
 });
 
-// List PJOK 3D MP4 videos hosted on public GitHub repo (public/video/ and public/videos/)
+// List PJOK 3D MP4 videos (prefers local public/video/ files, falls back to GitHub repo entries)
 app.get("/api/pjok/videos", async (_req, res) => {
+  const seen = new Set<string>();
+  const videos: Array<{
+    id: string;
+    cabor: "bola_basket" | "bulu_tangkis" | "bola_voli" | "sepak_bola";
+    fileName: string;
+    title: string;
+    url: string;
+    sizeBytes: number;
+    description: string;
+  }> = [];
+
+  if (fs.existsSync(VIDEOS_DIR)) {
+    try {
+      const localFiles = fs.readdirSync(VIDEOS_DIR);
+      for (const rawName of localFiles) {
+        const name = path.basename(rawName);
+        if (!name.toLowerCase().endsWith(".mp4") || isDuplicateCopyFileName(name)) continue;
+        const cabor = detectPjokCaborServer(name);
+        if (!cabor) continue;
+        const stat = fs.statSync(path.join(VIDEOS_DIR, name));
+        if (!stat.isFile()) continue;
+        const lower = name.toLowerCase();
+        seen.add(lower);
+        videos.push({
+          id: `vid_loc_${crypto.createHash("sha1").update(name).digest("hex").slice(0, 12)}`,
+          cabor,
+          fileName: name,
+          title: formatVideoTitle(name),
+          url: `/video/${encodeURIComponent(name)}`,
+          sizeBytes: stat.size,
+          description: `Video 3D teknik ${formatVideoTitle(name)} untuk pembelajaran PJOK semua sekolah.`,
+        });
+      }
+    } catch {
+      // Ignore local directory read errors and continue with remote entries
+    }
+  }
+
   const entries = await getDiscoveredGithubVideos();
-  const videos = entries
-    .map((entry) => {
-      const cabor = detectPjokCaborServer(entry.fileName);
-      if (!cabor) return null;
-      return {
-        id: `vid_gh_${crypto.createHash("sha1").update(entry.fileName).digest("hex").slice(0, 12)}`,
-        cabor,
-        fileName: entry.fileName,
-        title: formatVideoTitle(entry.fileName),
-        url: buildGithubRawUrl(entry.dir, entry.fileName),
-        sizeBytes: entry.sizeBytes,
-        description: `Video 3D teknik ${formatVideoTitle(entry.fileName)} untuk pembelajaran PJOK semua sekolah.`,
-      };
-    })
-    .filter((v): v is NonNullable<typeof v> => v !== null);
+  for (const entry of entries) {
+    const lower = entry.fileName.toLowerCase();
+    if (seen.has(lower)) continue;
+    const cabor = detectPjokCaborServer(entry.fileName);
+    if (!cabor) continue;
+    seen.add(lower);
+    videos.push({
+      id: `vid_gh_${crypto.createHash("sha1").update(entry.fileName).digest("hex").slice(0, 12)}`,
+      cabor,
+      fileName: entry.fileName,
+      title: formatVideoTitle(entry.fileName),
+      url: buildGithubRawUrl(entry.dir, entry.fileName),
+      sizeBytes: entry.sizeBytes,
+      description: `Video 3D teknik ${formatVideoTitle(entry.fileName)} untuk pembelajaran PJOK semua sekolah.`,
+    });
+  }
+
+  videos.sort((a, b) => a.title.localeCompare(b.title));
   res.json({ ok: true, videos });
 });
 
@@ -3408,6 +3496,225 @@ app.delete("/api/admin/brand/loading-video", requireSuperAdmin, (_req, res) => {
     res.status(500).json({
       ok: false,
       error: "Gagal mengembalikan video loading bawaan.",
+    });
+  }
+});
+
+function resolveBrandSplashVideoFile(): string {
+  const filePath = path.resolve(DATA_DIR, "brand_splash.mp4");
+  if (!filePath.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Path video pembuka tidak valid.");
+  }
+  return filePath;
+}
+
+function loadBrandSplashVideoSettings(): BrandLoadingVideoSettings | null {
+  try {
+    if (!fs.existsSync(BRAND_SPLASH_SETTINGS_FILE)) return null;
+    const filePath = resolveBrandSplashVideoFile();
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(BRAND_SPLASH_SETTINGS_FILE, "utf-8"));
+    return {
+      updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : "",
+      updatedAtMs:
+        typeof raw?.updatedAtMs === "number" && Number.isFinite(raw.updatedAtMs)
+          ? Math.floor(raw.updatedAtMs)
+          : Date.now(),
+      updatedBy: typeof raw?.updatedBy === "string" ? raw.updatedBy : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function compressSplashVideoMp4(inputPath: string, outputPath: string): boolean {
+  try {
+    execFileSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        inputPath,
+        "-an",
+        "-vf",
+        "scale='min(720,iw)':-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "30",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        outputPath,
+      ],
+      { stdio: "ignore", timeout: 45_000 }
+    );
+    return fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000;
+  } catch {
+    return false;
+  }
+}
+
+// Public: Fetch first-time-only app opening splash video metadata
+app.get("/api/brand/splash-video", (_req, res) => {
+  const settings = loadBrandSplashVideoSettings();
+  if (!settings) {
+    res.json({
+      ok: true,
+      hasCustomVideo: false,
+      videoUrl: DEFAULT_SPLASH_VIDEO_URL,
+      updatedAt: "",
+      updatedBy: "",
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    hasCustomVideo: true,
+    videoUrl: `/api/brand/splash-video/file?v=${settings.updatedAtMs}`,
+    updatedAt: settings.updatedAt,
+    updatedBy: settings.updatedBy,
+  });
+});
+
+// Public: Stream first-time-only app opening splash MP4
+app.get("/api/brand/splash-video/file", (_req, res) => {
+  const settings = loadBrandSplashVideoSettings();
+  if (!settings) {
+    res.redirect(302, DEFAULT_SPLASH_VIDEO_URL);
+    return;
+  }
+  const filePath = resolveBrandSplashVideoFile();
+  res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.sendFile(filePath);
+});
+
+// SuperAdmin: Upload or replace the optional first-time opening splash MP4 (max 5 MB, auto-compressed)
+app.post("/api/admin/brand/splash-video", requireSuperAdmin, (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser!;
+  const rawDataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl.trim() : "";
+  const match = rawDataUrl.match(/^data:video\/mp4;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    res.status(400).json({
+      ok: false,
+      error: "Format file tidak valid. Gunakan video MP4.",
+    });
+    return;
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(match[1].replace(/\s+/g, ""), "base64");
+  } catch {
+    res.status(400).json({ ok: false, error: "Data video tidak dapat dibaca." });
+    return;
+  }
+
+  if (buffer.length === 0 || buffer.length > MAX_LOADING_VIDEO_BYTES) {
+    res.status(400).json({
+      ok: false,
+      error: "Ukuran video MP4 maksimal 5 MB.",
+    });
+    return;
+  }
+
+  if (!isValidMp4Buffer(buffer)) {
+    res.status(400).json({
+      ok: false,
+      error: "Isi file bukan video MP4 yang valid.",
+    });
+    return;
+  }
+
+  let tmpInPath = "";
+  let tmpOutPath = "";
+  try {
+    ensureDataDir();
+    const targetPath = resolveBrandSplashVideoFile();
+    tmpInPath = `${targetPath}.in.tmp`;
+    tmpOutPath = `${targetPath}.out.tmp`;
+    fs.writeFileSync(tmpInPath, buffer, { mode: 0o600 });
+
+    const compressed = compressSplashVideoMp4(tmpInPath, tmpOutPath);
+    const chosenSize = compressed ? fs.statSync(tmpOutPath).size : buffer.length;
+    if (compressed && chosenSize < buffer.length) {
+      fs.renameSync(tmpOutPath, targetPath);
+    } else {
+      fs.renameSync(tmpInPath, targetPath);
+      tmpInPath = "";
+    }
+
+    const finalSizeKb = Math.max(1, Math.round(fs.statSync(targetPath).size / 1024));
+    const origSizeKb = Math.max(1, Math.round(buffer.length / 1024));
+
+    const nowMs = Date.now();
+    const settings: BrandLoadingVideoSettings = {
+      updatedAt: new Date(nowMs).toISOString(),
+      updatedAtMs: nowMs,
+      updatedBy: authUser.email || authUser.username || authUser.uid,
+    };
+    const tmpMetaPath = `${BRAND_SPLASH_SETTINGS_FILE}.tmp`;
+    fs.writeFileSync(tmpMetaPath, JSON.stringify(settings, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmpMetaPath, BRAND_SPLASH_SETTINGS_FILE);
+
+    res.json({
+      ok: true,
+      hasCustomVideo: true,
+      videoUrl: `/api/brand/splash-video/file?v=${settings.updatedAtMs}`,
+      updatedAt: settings.updatedAt,
+      updatedBy: settings.updatedBy,
+      message:
+        finalSizeKb < origSizeKb
+          ? `Video pembuka berhasil disimpan & dikompres (${origSizeKb} KB → ${finalSizeKb} KB).`
+          : `Video pembuka berhasil disimpan (${finalSizeKb} KB).`,
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal menyimpan file video pembuka di server.",
+    });
+  } finally {
+    try {
+      if (tmpInPath && fs.existsSync(tmpInPath)) fs.unlinkSync(tmpInPath);
+    } catch {
+      // ignore cleanup error
+    }
+    try {
+      if (tmpOutPath && fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
+
+// SuperAdmin: Remove custom first-time opening splash MP4 (reverts to default Lentera Guru splash video)
+app.delete("/api/admin/brand/splash-video", requireSuperAdmin, (_req, res) => {
+  try {
+    const filePath = resolveBrandSplashVideoFile();
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (fs.existsSync(BRAND_SPLASH_SETTINGS_FILE)) fs.unlinkSync(BRAND_SPLASH_SETTINGS_FILE);
+    res.json({
+      ok: true,
+      hasCustomVideo: false,
+      videoUrl: DEFAULT_SPLASH_VIDEO_URL,
+      updatedAt: "",
+      updatedBy: "",
+      message: "Video pembuka awal dikembalikan ke bawaan Lentera Guru.",
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: "Gagal mengembalikan video pembuka awal bawaan.",
     });
   }
 });
@@ -6343,6 +6650,395 @@ app.post("/api/tts", requireAuthorizedUser, async (req, res) => {
       error: "Layanan suara AI sedang sibuk. Coba ulangi sebentar lagi.",
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Shared Permanent MP3 Audio Narration (SuperAdmin generates once -> all 22 schools play with 0 delay & 0 TTS quota)
+// ---------------------------------------------------------------------------
+interface SharedMediaAudioStored {
+  audioKey: string;
+  kind: "video" | "glb";
+  title: string;
+  voice: string;
+  text: string;
+  mimeType: "audio/mpeg";
+  durationSec: number;
+  audioBase64: string;
+  updatedAt?: string;
+}
+
+const SHARED_AUDIO_KEY_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
+const MAX_SHARED_AUDIO_B64 = 800000;
+const sharedMediaAudioMemCache = new Map<string, SharedMediaAudioStored>();
+const MAX_SHARED_AUDIO_MEM_ENTRIES = 60;
+
+function cacheSharedMediaAudioMem(record: SharedMediaAudioStored): void {
+  if (sharedMediaAudioMemCache.has(record.audioKey)) {
+    sharedMediaAudioMemCache.delete(record.audioKey);
+  }
+  if (sharedMediaAudioMemCache.size >= MAX_SHARED_AUDIO_MEM_ENTRIES) {
+    const oldestKey = sharedMediaAudioMemCache.keys().next().value;
+    if (oldestKey) sharedMediaAudioMemCache.delete(oldestKey);
+  }
+  sharedMediaAudioMemCache.set(record.audioKey, record);
+}
+
+function compressWavToMp3(wavBuffer: Buffer): { mp3Buffer: Buffer; durationSec: number } {
+  const tmpId = crypto.randomBytes(8).toString("hex");
+  const wavPath = path.join(os.tmpdir(), `lentera_tts_${tmpId}.wav`);
+  const mp3Path = path.join(os.tmpdir(), `lentera_tts_${tmpId}.mp3`);
+  try {
+    fs.writeFileSync(wavPath, wavBuffer);
+    execFileSync(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-i", wavPath, "-ac", "1", "-ar", "24000", "-b:a", "48k", mp3Path],
+      { timeout: 25000 }
+    );
+    let mp3Buffer = fs.readFileSync(mp3Path);
+    if (mp3Buffer.toString("base64").length > 760000) {
+      execFileSync(
+        "ffmpeg",
+        ["-y", "-loglevel", "error", "-i", wavPath, "-ac", "1", "-ar", "24000", "-b:a", "32k", mp3Path],
+        { timeout: 25000 }
+      );
+      mp3Buffer = fs.readFileSync(mp3Path);
+    }
+    let durationSec = 0;
+    try {
+      const probe = execFileSync(
+        "ffprobe",
+        ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", mp3Path],
+        { timeout: 8000 }
+      )
+        .toString()
+        .trim();
+      const parsed = Number.parseFloat(probe);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        durationSec = Math.min(300, Math.round(parsed * 100) / 100);
+      }
+    } catch {
+      durationSec = 0;
+    }
+    return { mp3Buffer, durationSec };
+  } finally {
+    try {
+      if (fs.existsSync(wavPath)) fs.unlinkSync(wavPath);
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(mp3Path)) fs.unlinkSync(mp3Path);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function readSharedMediaAudio(
+  audioKey: string,
+  authUser?: VerifiedUser
+): Promise<SharedMediaAudioStored | null> {
+  const mem = sharedMediaAudioMemCache.get(audioKey);
+  if (mem) return mem;
+
+  if (!FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID || !authUser?.idToken) {
+    return null;
+  }
+
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIRESTORE_DATABASE_ID
+    )}/documents/shared_media_audio/${encodeURIComponent(audioKey)}`;
+    const res = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${authUser.idToken}` },
+    });
+    if (!res.ok) return null;
+    const docData = (await res.json()) as {
+      fields?: Record<string, unknown>;
+      updateTime?: string;
+    };
+    const f = docData.fields;
+    if (!f) return null;
+    const rawKind = fromFirestoreValue(f.kind);
+    const kind = rawKind === "glb" ? "glb" : rawKind === "video" ? "video" : null;
+    const audioBase64 = String(fromFirestoreValue(f.audioBase64) || "");
+    const title = String(fromFirestoreValue(f.title) || "");
+    const voice = String(fromFirestoreValue(f.voice) || "Puck");
+    const text = String(fromFirestoreValue(f.text) || "");
+    const durationRaw = Number(fromFirestoreValue(f.durationSec));
+    const durationSec = Number.isFinite(durationRaw) && durationRaw >= 0 ? durationRaw : 0;
+    if (!kind || !audioBase64 || audioBase64.length < 100 || !title || !text) {
+      return null;
+    }
+    const record: SharedMediaAudioStored = {
+      audioKey,
+      kind,
+      title,
+      voice,
+      text,
+      mimeType: "audio/mpeg",
+      durationSec,
+      audioBase64,
+      updatedAt: docData.updateTime || new Date().toISOString(),
+    };
+    cacheSharedMediaAudioMem(record);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedMediaAudio(
+  record: SharedMediaAudioStored,
+  authUser?: VerifiedUser
+): Promise<{ savedToCloud: boolean }> {
+  cacheSharedMediaAudioMem(record);
+
+  if (!FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID || !authUser?.idToken) {
+    return { savedToCloud: false };
+  }
+
+  try {
+    const docPath = `projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIRESTORE_DATABASE_ID
+    )}/documents/shared_media_audio/${encodeURIComponent(record.audioKey)}`;
+    const docUrl = `https://firestore.googleapis.com/v1/${docPath}`;
+
+    const checkRes = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${authUser.idToken}` },
+    });
+    const exists = checkRes.ok;
+
+    const baseFields: Record<string, unknown> = {
+      title: toFirestoreValue(record.title),
+      voice: toFirestoreValue(record.voice),
+      text: toFirestoreValue(record.text),
+      mimeType: toFirestoreValue("audio/mpeg"),
+      durationSec: toFirestoreValue(record.durationSec),
+      audioBase64: toFirestoreValue(record.audioBase64),
+      updatedBy: toFirestoreValue(authUser.uid),
+    };
+    const fieldTransforms: Array<Record<string, string>> = [
+      { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+    ];
+    let updateMask: { fieldPaths: string[] } | undefined;
+
+    if (!exists) {
+      baseFields.audioKey = toFirestoreValue(record.audioKey);
+      baseFields.kind = toFirestoreValue(record.kind);
+      baseFields.createdBy = toFirestoreValue(authUser.uid);
+      fieldTransforms.push({ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" });
+    } else {
+      updateMask = {
+        fieldPaths: ["title", "voice", "text", "mimeType", "durationSec", "audioBase64", "updatedBy"],
+      };
+    }
+
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents:commit`;
+    const commitRes = await fetch(commitUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authUser.idToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docPath,
+              fields: baseFields,
+            },
+            ...(updateMask ? { updateMask } : {}),
+            updateTransforms: fieldTransforms,
+          },
+        ],
+      }),
+    });
+    if (!commitRes.ok) {
+      const errBody = await commitRes.text().catch(() => "");
+      console.warn("shared_media_audio commit failed:", commitRes.status, errBody.slice(0, 200));
+    }
+    return { savedToCloud: commitRes.ok };
+  } catch (err) {
+    console.warn("shared_media_audio write error:", err instanceof Error ? err.message : String(err));
+    return { savedToCloud: false };
+  }
+}
+
+app.get("/api/media-audio", requireAuthorizedUser, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  const audioKey = String(req.query?.key || "").trim();
+  if (!SHARED_AUDIO_KEY_PATTERN.test(audioKey)) {
+    res.json({ ok: true, found: false });
+    return;
+  }
+  const record = await readSharedMediaAudio(audioKey, authUser);
+  if (!record) {
+    res.json({ ok: true, found: false });
+    return;
+  }
+  res.json({
+    ok: true,
+    found: true,
+    audio: record,
+  });
+});
+
+app.post("/api/admin/media-audio/generate", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  const audioKey = String(req.body?.audioKey || "").trim();
+  const rawKind = String(req.body?.kind || "").trim().toLowerCase();
+  const kind: "video" | "glb" | null = rawKind === "video" || rawKind === "glb" ? rawKind : null;
+  const title = String(req.body?.title || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const text = String(req.body?.text || "")
+    .replace(/[*#_`~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_TTS_TEXT_LENGTH);
+  const requestedVoice = String(req.body?.voice || "Puck").trim();
+  const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : "Puck";
+
+  if (!SHARED_AUDIO_KEY_PATTERN.test(audioKey) || !kind || !title || !text) {
+    res.status(400).json({
+      ok: false,
+      error: "Data media atau naskah narasi belum lengkap untuk disimpan sebagai MP3.",
+    });
+    return;
+  }
+
+  const { client: audioClient } = getAudioGeminiClientForSchool(authUser?.schoolId);
+  if (!audioClient) {
+    res.status(503).json({
+      ok: false,
+      error: "Layanan suara AI Gemini belum aktif pada server ini.",
+    });
+    return;
+  }
+
+  const isFemaleVoice = voice === "Kore" || voice === "Zephyr";
+  const style = isFemaleVoice
+    ? "Guru SD perempuan berbahasa Indonesia yang ramah, artikulasi sangat jelas, hangat, dan tempo sedang mengikuti peragaan materi."
+    : voice === "Fenrir"
+      ? "Pelatih/Guru PJOK SD laki-laki yang tegas, sportif, jelas, dan semangat mengikuti peragaan materi."
+      : voice === "Puck"
+        ? "Guru PJOK SD laki-laki berbahasa Indonesia yang ramah, ceria, artikulasi sangat jelas, tempo sedang sedikit cepat mengikuti peragaan materi."
+        : "Guru SD laki-laki berbahasa Indonesia yang hangat, tenang, jelas, dan ramah mengikuti peragaan materi.";
+
+  const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+  let wavBase64 = "";
+  let lastErr: unknown = null;
+  for (const model of ttsModels) {
+    try {
+      const interaction = await audioClient.interactions.create({
+        model,
+        input: [
+          {
+            type: "text",
+            text,
+            annotations: [{ type: "speech_metadata", style }],
+          },
+        ],
+        response_format: { type: "audio" },
+        generation_config: {
+          speech_config: [{ language: "id-ID", voice }],
+        },
+        store: false,
+      });
+      if (interaction.output_audio?.data) {
+        wavBase64 = interaction.output_audio.data;
+        break;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!wavBase64) {
+    if (isRateLimitTtsError(lastErr)) {
+      res.status(429).json({
+        ok: false,
+        error: "Kuota harian suara AI Gemini sedang penuh. Coba lagi setelah kuota reset.",
+      });
+      return;
+    }
+    res.status(502).json({
+      ok: false,
+      error: "Gagal membuat audio AI saat ini. Coba ulangi sebentar lagi.",
+    });
+    return;
+  }
+
+  let mp3Result: { mp3Buffer: Buffer; durationSec: number };
+  try {
+    mp3Result = compressWavToMp3(Buffer.from(wavBase64, "base64"));
+  } catch (err) {
+    console.error("MP3 compression failed:", err instanceof Error ? err.message : String(err));
+    res.status(500).json({
+      ok: false,
+      error: "Server gagal mengompres audio menjadi MP3.",
+    });
+    return;
+  }
+
+  const audioBase64 = mp3Result.mp3Buffer.toString("base64");
+  if (audioBase64.length < 100 || audioBase64.length > MAX_SHARED_AUDIO_B64) {
+    res.status(413).json({
+      ok: false,
+      error: "Durasi narasi terlalu panjang untuk disimpan dalam satu dokumen Firestore (maks ~100 detik).",
+    });
+    return;
+  }
+
+  const record: SharedMediaAudioStored = {
+    audioKey,
+    kind,
+    title,
+    voice,
+    text,
+    mimeType: "audio/mpeg",
+    durationSec: mp3Result.durationSec,
+    audioBase64,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const { savedToCloud } = await writeSharedMediaAudio(record, authUser);
+  res.json({
+    ok: true,
+    savedToCloud,
+    audio: record,
+  });
+});
+
+app.delete("/api/admin/media-audio", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as express.Request & { authUser?: VerifiedUser }).authUser;
+  const audioKey = String(req.query?.key || "").trim();
+  if (!SHARED_AUDIO_KEY_PATTERN.test(audioKey)) {
+    res.status(400).json({ ok: false, error: "Kunci audio tidak valid." });
+    return;
+  }
+  sharedMediaAudioMemCache.delete(audioKey);
+  if (FIREBASE_PROJECT_ID && FIRESTORE_DATABASE_ID && authUser?.idToken) {
+    try {
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(
+        FIRESTORE_DATABASE_ID
+      )}/documents/shared_media_audio/${encodeURIComponent(audioKey)}`;
+      await fetch(docUrl, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${authUser.idToken}` },
+      });
+    } catch {
+      // ignore
+    }
+  }
+  res.json({ ok: true });
 });
 
 // ---------------------------------------------------------------------------

@@ -67,11 +67,22 @@ function base64ToBlobUrl(base64: string, mimeType: string): string {
 }
 
 const TUTORIAL_BU_GURU_VOICE = "Kore" as const;
+const TUTORIAL_STATIC_AUDIO_IDS = new Set([
+  "admin",
+  "export",
+]);
+const TUTORIAL_AUDIO_VERSION = "20270101b";
 const tutorialAudioBlobCache = new Map<string, string>();
 const tutorialAudioInFlight = new Map<string, Promise<string>>();
 
 function tutorialCacheKey(chapterId: string, text: string): string {
-  return `${chapterId}:${TUTORIAL_BU_GURU_VOICE}:${text}`;
+  return `${chapterId}:${TUTORIAL_AUDIO_VERSION}:${TUTORIAL_BU_GURU_VOICE}:${text}`;
+}
+
+function getStaticTutorialAudioUrl(chapterId: string): string | null {
+  return TUTORIAL_STATIC_AUDIO_IDS.has(chapterId)
+    ? `https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/audio/tutorial/${encodeURIComponent(chapterId)}.mp3?v=${TUTORIAL_AUDIO_VERSION}`
+    : null;
 }
 
 class TutorialTtsError extends Error {
@@ -107,6 +118,26 @@ async function fetchTutorialAudioClip(
   const retryDelays = isPrefetch ? [] : [1800, 3200];
 
   const task = (async () => {
+    // 1. Prefer pre-generated static MP3 (instant playback, zero Gemini TTS API quota)
+    const staticUrl = getStaticTutorialAudioUrl(chapterId);
+    if (staticUrl) {
+      try {
+        const staticRes = await fetch(staticUrl);
+        const contentType = (staticRes.headers.get("content-type") || "").toLowerCase();
+        if (staticRes.ok && contentType.startsWith("audio/")) {
+          const blob = await staticRes.blob();
+          if (blob.size > 1000) {
+            const blobUrl = URL.createObjectURL(blob);
+            tutorialAudioBlobCache.set(key, blobUrl);
+            return blobUrl;
+          }
+        }
+      } catch {
+        // Fall through cleanly to /api/tts if static asset cannot be loaded
+      }
+    }
+
+    // 2. Fallback: live Gemini TTS synthesis via server
     const token = getAuthToken ? await getAuthToken() : null;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -628,16 +659,16 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
             {
               id: "admin",
               shortTitle: "Panel Admin",
-              title: "Kelola Akun Guru & Pantau Status Online",
+              title: "Kelola Akun Guru & Akses Sekolah",
               description:
-                "Menu khusus Admin Sekolah & SuperAdmin untuk mengatur akun username guru, melihat kesiapan kunci AI per sekolah, dan memantau siapa yang sedang aktif.",
+                "Menu khusus Admin Sekolah untuk membuat dan mengelola akun guru maupun kepala sekolah, serta memastikan kesiapan kunci AI sekolah.",
               points: [
-                "Buat akun guru baru dengan username & password tanpa mewajibkan guru punya email Google.",
-                "Di menu SuperAdmin tersedia tab Status Online untuk melihat guru yang sedang aktif (hijau) maupun offline (merah).",
+                "Buat akun guru baru dengan username & password tanpa mewajibkan guru memiliki email Google.",
+                "Atur peran akun (Guru atau Kepala Sekolah) agar setiap pengguna langsung terhubung ke sekolah yang sesuai.",
                 "Periksa indikator Kunci AI Khusus agar setiap sekolah tetap lancar memakai generator AI.",
               ],
               tip: "💡 Tips: Jika sekolah ingin menonaktifkan akses seorang guru, cukup ubah atau hapus akunnya dari Panel Admin.",
-              tts: "Di Panel Admin, Bapak Ibu bisa mengelola akun username guru, mengecek kesiapan kunci AI sekolah, dan memantau siapa saja guru yang sedang online secara langsung.",
+              tts: "Di Panel Admin, Bapak Ibu bisa membuat dan mengelola akun username guru serta kepala sekolah, mengatur peran akses, dan mengecek kesiapan kunci AI sekolah.",
               trySection: "admin",
               tryLabel: "Buka Panel Admin",
               adminOnly: true,
@@ -646,13 +677,13 @@ export const AppTutorialModal: React.FC<AppTutorialModalProps> = ({
               stage: (
                 <StageCard accent="border-amber-brand/40">
                   <div className="grid grid-cols-2 gap-3 text-center text-xs">
-                    <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/50 p-4">
-                      <div className="text-emerald-300 font-extrabold text-base">● ONLINE</div>
-                      <div className="text-muted mt-1">Guru aktif terpantau live</div>
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-400/50 p-4">
+                      <div className="text-amber-300 font-extrabold text-base">+ AKUN GURU</div>
+                      <div className="text-muted mt-1">Username &amp; password instan</div>
                     </div>
-                    <div className="rounded-xl bg-rose-500/10 border border-rose-400/50 p-4">
-                      <div className="text-rose-300 font-extrabold text-base">● OFFLINE</div>
-                      <div className="text-muted mt-1">Update otomatis tiap 15 dtk</div>
+                    <div className="rounded-xl bg-sky-500/10 border border-sky-400/50 p-4">
+                      <div className="text-sky-300 font-extrabold text-base">ATUR PERAN</div>
+                      <div className="text-muted mt-1">Guru · Kepala Sekolah</div>
                     </div>
                   </div>
                 </StageCard>

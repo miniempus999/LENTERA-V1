@@ -2046,7 +2046,7 @@ export const GerakDasarPjokLab: React.FC = () => {
         <div className="absolute inset-0 bg-[#0b1f3a] flex flex-col items-center justify-center p-4 pb-36 gap-3">
           <div className="w-full max-w-3xl rounded-2xl overflow-hidden bg-black border-2 border-white/20 shadow-2xl">
             <video
-              src="/assets/aistudio/videoplayback_1c564fc9.mp4"
+              src="https://cdn.jsdelivr.net/gh/miniempus999/Lentera-Guru@main/public/assets/aistudio/videoplayback_1c564fc9.mp4"
               controls
               playsInline
               className="w-full max-h-[380px] mx-auto block"

@@ -2354,8 +2354,18 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-obsidian text-muted grid place-items-center text-sm">
-        Memuat aplikasi...
+      <div className="min-h-screen bg-[#060d1e] flex flex-col items-center justify-center gap-3.5 text-muted">
+        <img
+          src="/assets/lentera-logo-boot.webp"
+          alt="Lentera Guru"
+          width={88}
+          height={88}
+          className="w-[88px] h-[88px] object-contain rounded-[18px] animate-pulse drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]"
+        />
+        <div className="text-[15px] font-extrabold tracking-[0.04em] text-white">
+          LENTERA GURU
+        </div>
+        <div className="text-xs text-slate-400">Memuat aplikasi...</div>
       </div>
     );
   }
@@ -3132,6 +3142,7 @@ export default function App() {
               }
               schoolName={identity.sekolah}
               teacherName={identity.guru || googleUser.displayName}
+              userRole={googleUser.role}
               getAuthToken={getAuthToken}
               onChangeSubView={(view: PjokSubView) => {
                 if (view === "slide") {
@@ -3351,6 +3362,7 @@ export default function App() {
               selectedLab={selectedLabGallery}
               onSelectLab={setSelectedLabGallery}
               onPresentLab={handlePresentStandaloneLab}
+              userRole={googleUser.role}
               getAuthToken={getAuthToken}
               onNotify={notify}
             />

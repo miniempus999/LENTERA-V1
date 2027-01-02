@@ -250,6 +250,61 @@ service cloud.firestore {
         && data.updatedBy.size() <= 128;
     }
 
+    function isValidSharedMediaAudio(data) {
+      return data.keys().hasAll([
+          'audioKey',
+          'kind',
+          'title',
+          'voice',
+          'text',
+          'mimeType',
+          'durationSec',
+          'audioBase64',
+          'createdAt',
+          'updatedAt',
+          'createdBy',
+          'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'audioKey',
+          'kind',
+          'title',
+          'voice',
+          'text',
+          'mimeType',
+          'durationSec',
+          'audioBase64',
+          'createdAt',
+          'updatedAt',
+          'createdBy',
+          'updatedBy'
+        ])
+        && isValidId(data.audioKey)
+        && data.kind in ['video', 'glb']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 180
+        && data.voice in ['Puck', 'Charon', 'Fenrir', 'Kore', 'Zephyr']
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 2400
+        && data.mimeType == 'audio/mpeg'
+        && data.durationSec is number
+        && data.durationSec >= 0
+        && data.durationSec <= 300
+        && data.audioBase64 is string
+        && data.audioBase64.size() >= 100
+        && data.audioBase64.size() <= 800000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128;
+    }
+
     // --- Allowed Users (SuperAdmin manages all; Admin Sekolah manages 'kepsek' & 'guru' in their own schoolId) ---
     match /allowed_users/{emailId} {
       allow get: if isVerifiedUser()
@@ -501,6 +556,44 @@ service cloud.firestore {
         && isAuthorizedMember();
 
       allow delete: if isSuperAdmin() && isValidId(videoKey);
+    }
+
+    // --- Shared Permanent MP3 Audio Narration (SuperAdmin creates/updates/deletes; active members read) ---
+    match /shared_media_audio/{audioKey} {
+      allow get: if isValidId(audioKey) && isAuthorizedMember();
+
+      allow list: if false;
+
+      allow create: if isSuperAdmin()
+        && isValidId(audioKey)
+        && isValidSharedMediaAudio(incoming())
+        && incoming().audioKey == audioKey
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin()
+        && isValidId(audioKey)
+        && isValidSharedMediaAudio(incoming())
+        && incoming().audioKey == existing().audioKey
+        && incoming().kind == existing().kind
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'voice',
+          'text',
+          'mimeType',
+          'durationSec',
+          'audioBase64',
+          'updatedAt',
+          'updatedBy'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(audioKey);
     }
   }
 }
